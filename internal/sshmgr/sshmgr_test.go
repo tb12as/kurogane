@@ -158,6 +158,71 @@ func TestKeysAddListRemove(t *testing.T) {
 	}
 }
 
+type failedWrite struct {
+	executor.Executor
+	path string
+}
+
+func (f failedWrite) WriteFile(p string, data []byte, mode os.FileMode) error {
+	if p == f.path {
+		return os.ErrPermission
+	}
+	return f.Executor.WriteFile(p, data, mode)
+}
+
+func TestKeySyncPreservesExpiryOnReadError(t *testing.T) {
+	e := setup(t, "PubkeyAuthentication yes\n", false)
+	ctx := t.Context()
+	k, err := e.m.AddKey(ctx, "deploy", pubLine(t, "temporary"), "", time.Now().Add(time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(e.root, "home/deploy/.ssh/authorized_keys")
+	if err := os.Rename(file, file+".offline"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(file, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.m.SyncKeys(ctx); err == nil {
+		t.Fatal("sync accepted an unreadable key file")
+	}
+	e.m.now = func() time.Time { return time.Now().Add(2 * time.Hour) }
+	e.m.expire(ctx)
+	if rows, err := e.db.FindKeys(ctx, k.Fingerprint); err != nil || len(rows) != 1 || rows[0].ExpiresAt.IsZero() {
+		t.Fatalf("expiry lost after read error: %v, %v", rows, err)
+	}
+}
+
+func TestExpiryRetriesAfterPartialRemoval(t *testing.T) {
+	e := setup(t, "PubkeyAuthentication yes\n", false)
+	ctx := t.Context()
+	line := pubLine(t, "temporary")
+	k, err := e.m.AddKey(ctx, "deploy", line, "", time.Now().Add(time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const second = "/home/deploy/.ssh/authorized_keys2"
+	write(t, e.root, second, line+"\n")
+	e.m.now = func() time.Time { return time.Now().Add(2 * time.Hour) }
+	e.m.d.Ex = failedWrite{e.ex, second}
+	e.m.expire(ctx)
+	if !strings.Contains(read(t, e.root, second), k.PublicKey) {
+		t.Fatal("expected second copy to remain after write failure")
+	}
+	if rows, err := e.db.FindKeys(ctx, k.Fingerprint); err != nil || len(rows) != 1 || rows[0].ExpiresAt.IsZero() {
+		t.Fatalf("expiry lost after partial removal: %v, %v", rows, err)
+	}
+	e.m.d.Ex = e.ex
+	e.m.expire(ctx)
+	if strings.Contains(read(t, e.root, second), k.PublicKey) {
+		t.Fatal("expired key survived retry")
+	}
+	if rows, err := e.db.FindKeys(ctx, k.Fingerprint); err != nil || len(rows) != 0 {
+		t.Fatalf("inventory after retry: %v, %v", rows, err)
+	}
+}
+
 func TestSafeApplyConfirm(t *testing.T) {
 	e := setup(t, "Include /etc/ssh/sshd_config.d/*.conf\nPasswordAuthentication yes\n", true)
 	write(t, e.root, "/etc/ssh/sshd_config.d/50-cloud-init.conf", "PasswordAuthentication yes\n")
@@ -244,6 +309,78 @@ func TestRollbackResumeAfterRestart(t *testing.T) {
 	m2.resume(ctx)
 	if got := read(t, e.root, "/etc/ssh/sshd_config"); got != orig {
 		t.Fatalf("not rolled back on resume: %q", got)
+	}
+}
+
+func TestRollbackRetriesAfterFailure(t *testing.T) {
+	for _, failure := range []string{"write", "reload"} {
+		t.Run(failure, func(t *testing.T) {
+			const orig = "MaxAuthTries 6\n"
+			e := setup(t, orig, true)
+			ctx := t.Context()
+			ch, err := e.m.SafeApply(ctx, map[string]string{"MaxAuthTries": "3"}, time.Hour)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if failure == "write" {
+				e.m.d.Ex = failedWrite{e.ex, "/etc/ssh/sshd_config"}
+			} else {
+				e.ex.Errors["systemctl reload ssh"] = os.ErrPermission
+			}
+			e.m.rollback(ctx, ch.ID, "test")
+			if p, ok := e.m.pending(); !ok || p.Change.ID != ch.ID || p.Change.Status != "failed" {
+				t.Fatalf("recovery record lost: %+v", p)
+			}
+			if _, err := e.m.Confirm(ctx, ""); err == nil {
+				t.Fatal("confirmed a failed rollback")
+			}
+			if cs, err := e.m.Changes(ctx); err != nil || len(cs) != 1 || cs[0].Status != "failed" {
+				t.Fatalf("history after failure: %v, %v", cs, err)
+			}
+			e.m.d.Ex = e.ex
+			delete(e.ex.Errors, "systemctl reload ssh")
+			e.m.resume(ctx)
+			if _, ok := e.m.pending(); ok || read(t, e.root, "/etc/ssh/sshd_config") != orig {
+				t.Fatal("retry did not complete rollback")
+			}
+			if cs, err := e.m.Changes(ctx); err != nil || len(cs) != 1 || cs[0].Status != "rolled_back" {
+				t.Fatalf("history after retry: %v, %v", cs, err)
+			}
+		})
+	}
+}
+
+type interruptedApply struct{ executor.Executor }
+
+func (ex interruptedApply) Run(ctx context.Context, cmd string, args ...string) ([]byte, error) {
+	out, err := ex.Executor.Run(ctx, cmd, args...)
+	if cmd == "systemctl" && args[0] == "reload" && err == nil {
+		panic("interrupted after reload")
+	}
+	return out, err
+}
+
+func TestRollbackInterruptedApply(t *testing.T) {
+	const orig = "MaxAuthTries 6\n"
+	e := setup(t, orig, true)
+	ctx := t.Context()
+	e.m.d.Ex = interruptedApply{e.ex}
+	func() {
+		defer func() {
+			if v := recover(); v != "interrupted after reload" {
+				t.Fatalf("expected interruption, got %v", v)
+			}
+		}()
+		e.m.SafeApply(ctx, map[string]string{"MaxAuthTries": "3"}, time.Hour)
+	}()
+	e.m.d.Ex = e.ex
+	restarted := New(e.m.d)
+	if _, err := restarted.Confirm(ctx, ""); err == nil {
+		t.Fatal("confirmed an interrupted apply")
+	}
+	restarted.resume(ctx)
+	if got := read(t, e.root, "/etc/ssh/sshd_config"); got != orig {
+		t.Fatalf("interrupted change survived restart: %q", got)
 	}
 }
 

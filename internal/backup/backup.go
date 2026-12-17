@@ -14,8 +14,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"sort"
-	"strings"
 	"time"
 
 	"github.com/tb12as/kurogane/internal/api"
@@ -26,7 +24,7 @@ import (
 	bolt "go.etcd.io/bbolt"
 )
 
-const prefix = "kurogane-"
+const backupLayout = "kurogane-20060102-150405"
 
 // Options selects what to back up; nil stores are skipped.
 type Options struct {
@@ -87,7 +85,7 @@ func Run(ctx context.Context, o Options) (string, Manifest, error) {
 		o.Dest = DefaultDest(o.Cfg)
 	}
 	m := Manifest{CreatedAt: time.Now().UTC(), Server: o.Cfg.ServerName, Files: map[string]string{}}
-	final := filepath.Join(o.Dest, prefix+m.CreatedAt.Format("20060102-150405"))
+	final := filepath.Join(o.Dest, m.CreatedAt.Format(backupLayout))
 	tmp := final + ".partial"
 	if err := os.MkdirAll(tmp, 0o700); err != nil {
 		return "", m, fmt.Errorf("create %s: %w (check backup.dest is mounted and writable)", tmp, err)
@@ -145,15 +143,50 @@ func Run(ctx context.Context, o Options) (string, Manifest, error) {
 	return final, m, nil
 }
 
+func isBackup(dir string) bool {
+	name := filepath.Base(dir)
+	if _, err := time.Parse(backupLayout, name); err != nil {
+		return false
+	}
+	path := filepath.Join(dir, "manifest.json")
+	if fi, err := os.Lstat(path); err != nil || !fi.Mode().IsRegular() {
+		return false
+	}
+	b, err := os.ReadFile(path)
+	var m Manifest
+	if err != nil || json.Unmarshal(b, &m) != nil || m.CreatedAt.IsZero() || m.CreatedAt.UTC().Format(backupLayout) != name {
+		return false
+	}
+	for file, sum := range m.Files {
+		if file != "kurogane.db" && file != "agent.db" {
+			return false
+		}
+		if hash, err := hex.DecodeString(sum); err != nil || len(hash) != sha256.Size {
+			return false
+		}
+		if fi, err := os.Lstat(filepath.Join(dir, file)); err != nil || !fi.Mode().IsRegular() {
+			return false
+		}
+	}
+	if m.VMSnapshot != "" {
+		fi, err := os.Lstat(filepath.Join(dir, "vm"))
+		return err == nil && fi.IsDir()
+	}
+	return len(m.Files) > 0
+}
+
 func prune(dest string, keep int) {
-	ents, _ := os.ReadDir(dest)
+	ents, err := os.ReadDir(dest)
+	if err != nil {
+		return
+	}
 	var dirs []string
 	for _, e := range ents {
-		if e.IsDir() && strings.HasPrefix(e.Name(), prefix) && !strings.HasSuffix(e.Name(), ".partial") {
+		if e.IsDir() && isBackup(filepath.Join(dest, e.Name())) {
 			dirs = append(dirs, e.Name())
 		}
 	}
-	sort.Strings(dirs) // timestamped names sort chronologically
+	// os.ReadDir returns timestamped names in chronological order
 	for len(dirs) > keep {
 		os.RemoveAll(filepath.Join(dest, dirs[0]))
 		dirs = dirs[1:]
