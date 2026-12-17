@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -154,5 +155,56 @@ func TestPrunePreservesUnrelatedDirectories(t *testing.T) {
 	}
 	if entries, err := os.ReadDir(dest); err != nil || len(entries) != len(unrelated)+1 {
 		t.Fatalf("unexpected pruning: %v, %v", entries, err)
+	}
+}
+
+func TestRestoreKeepsOriginalsOnFailure(t *testing.T) {
+	dir := t.TempDir()
+	live := t.TempDir()
+	meta := filepath.Join(live, "kurogane.db")
+	for _, f := range []string{meta, meta + "-wal", meta + "-shm"} {
+		if err := os.WriteFile(f, []byte("original"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	m := Manifest{Files: map[string]string{}, VMSnapshot: "missing"}
+	for _, name := range []string{"kurogane.db", "agent.db"} {
+		src := filepath.Join(dir, name)
+		if err := os.WriteFile(src, []byte("backup"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		hash, err := fileSHA(src)
+		if err != nil {
+			t.Fatal(err)
+		}
+		m.Files[name] = hash
+	}
+	for _, failure := range []string{"missing snapshot", "rename"} {
+		t.Run(failure, func(t *testing.T) {
+			opts := RestoreOpts{MetaDB: meta, VMDir: live}
+			if failure == "rename" {
+				m.VMSnapshot = ""
+				// the live filename fits, but the pre-restore suffix exceeds the filesystem limit
+				opts.AgentDB = filepath.Join(live, strings.Repeat("a", 245))
+				if err := os.WriteFile(opts.AgentDB, []byte("agent"), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			b, err := json.Marshal(m)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(dir, "manifest.json"), b, 0600); err != nil {
+				t.Fatal(err)
+			}
+			if done, err := Restore(dir, opts); err == nil || len(done) != 0 {
+				t.Fatalf("restore: %v %v", done, err)
+			}
+			for _, f := range []string{meta, meta + "-wal", meta + "-shm"} {
+				if b, err := os.ReadFile(f); err != nil || string(b) != "original" {
+					t.Fatalf("%s: %q %v", f, b, err)
+				}
+			}
+		})
 	}
 }

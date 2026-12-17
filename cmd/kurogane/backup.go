@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"os"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -110,7 +111,14 @@ func offlineBackup(cfg *config.Config, dest string, central bool) (string, error
 			o.VM = nil
 			fmt.Println("VictoriaMetrics not running: metrics are not included")
 		}
-	} else if st, err := store.Open(cfg.AgentDB()); err == nil {
+	} else {
+		if _, err := os.Stat(cfg.AgentDB()); err != nil {
+			return "", fmt.Errorf("agent store: %w", err)
+		}
+		st, err := store.Open(cfg.AgentDB())
+		if err != nil {
+			return "", fmt.Errorf("open agent store: %w", err)
+		}
 		defer st.Close()
 		o.Bolt = st.DB()
 	}

@@ -84,22 +84,30 @@ func (e *Engine) Flush(ctx context.Context) {
 		q queued
 	}
 	var items []item
+	var invalid []string
 	_ = e.d.Store.List(queueBucket, func(k string, raw []byte) error {
 		var q queued
 		if json.Unmarshal(raw, &q) == nil {
 			items = append(items, item{k, q})
 		} else {
-			_ = e.d.Store.Delete(queueBucket, k)
+			invalid = append(invalid, k)
 		}
 		return nil
 	})
+	for _, k := range invalid {
+		_ = e.d.Store.Delete(queueBucket, k)
+	}
+	blocked := map[[2]string]bool{}
 	for _, it := range items {
-		e.deliver(ctx, it.k, it.q)
+		id := [2]string{it.q.Channel, it.q.Alert.ID}
+		if !blocked[id] && e.deliver(ctx, it.k, it.q) {
+			blocked[id] = true
+		}
 	}
 	e.summaries(ctx)
 }
 
-func (e *Engine) deliver(ctx context.Context, key string, q queued) {
+func (e *Engine) deliver(ctx context.Context, key string, q queued) (retry bool) {
 	now := e.now()
 	drop := func() {
 		if key != "" {
@@ -109,10 +117,10 @@ func (e *Engine) deliver(ctx context.Context, key string, q queued) {
 	if now.Sub(q.Created) > maxQueueAge {
 		slog.Warn("alert dropped after 24h undelivered", "channel", q.Channel, "rule", q.Alert.Rule)
 		drop()
-		return
+		return false
 	}
 	if now.Before(q.Next) {
-		return
+		return true
 	}
 	e.mu.Lock()
 	n := e.notif[q.Channel]
@@ -120,13 +128,13 @@ func (e *Engine) deliver(ctx context.Context, key string, q queued) {
 		e.mu.Unlock()
 		slog.Warn("alert channel not available, dropping", "channel", q.Channel)
 		drop()
-		return
+		return false
 	}
 	if !e.allow(q.Channel, now) {
 		e.overflow[q.Channel]++
 		e.mu.Unlock()
 		drop()
-		return
+		return false
 	}
 	e.mu.Unlock()
 	err := n.Send(ctx, q.Alert)
@@ -135,22 +143,23 @@ func (e *Engine) deliver(ctx context.Context, key string, q queued) {
 		e.mu.Lock()
 		e.sent[q.Channel] = append(e.sent[q.Channel], now)
 		e.mu.Unlock()
-		return
+		return false
 	}
 	if notify.Permanent(err) {
 		slog.Error("alert delivery failed permanently", "channel", q.Channel, "err", secret.Redact(err.Error()))
 		drop()
-		return
+		return false
 	}
 	q.Tries++
 	back := time.Duration(1<<min(q.Tries, 9)) * time.Second // 2s .. ~8.5m
 	q.Next = now.Add(back)
 	slog.Warn("alert delivery failed, retrying", "channel", q.Channel, "in", back, "err", secret.Redact(err.Error()))
 	if key == "" {
-		return
+		return false
 	}
 	b, _ := json.Marshal(q)
 	_ = e.d.Store.Put(queueBucket, key, json.RawMessage(b))
+	return true
 }
 
 // allow enforces the per-channel rate limit (default 20/min); caller holds e.mu.

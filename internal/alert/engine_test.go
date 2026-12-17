@@ -579,3 +579,28 @@ func TestHTTPBurstRules(t *testing.T) {
 		t.Errorf("fallback = %q %v", txt, f)
 	}
 }
+
+func TestRetryPreservesIncidentOrder(t *testing.T) {
+	e, s, now := setup(t, nil)
+	ctx := t.Context()
+	s.code = 503
+	e.Fire(ctx, Event{Rule: "web_config_invalid", Text: "failed"})
+	e.Flush(ctx)
+	s.mu.Lock()
+	s.code = 0
+	s.mu.Unlock()
+	*now = now.Add(time.Second)
+	e.Fire(ctx, Event{Rule: "web_config_invalid", Resolve: true})
+	e.Flush(ctx)
+	if s.n() != 0 {
+		t.Fatal("resolution overtook failed firing")
+	}
+	*now = now.Add(3 * time.Second)
+	e.Flush(ctx)
+	if s.n() != 2 {
+		t.Fatalf("count=%d", s.n())
+	}
+	if s.msgs[1]["state"] != "resolved" {
+		t.Errorf("delivery order: %v then %v", s.msgs[0]["state"], s.msgs[1]["state"])
+	}
+}
