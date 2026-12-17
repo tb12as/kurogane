@@ -216,40 +216,103 @@ func Restore(dir string, o RestoreOpts) ([]string, error) {
 			return nil, fmt.Errorf("backup file %s is corrupt (checksum mismatch): use another backup", f)
 		}
 	}
-	suffix := ".pre-restore-" + time.Now().Format("20060102-150405")
+	type replacement struct {
+		dst, staged      string
+		saved, installed bool
+	}
+	var files []replacement
 	var done []string
-	for f, dst := range map[string]string{"kurogane.db": o.MetaDB, "agent.db": o.AgentDB} {
-		if _, ok := m.Files[f]; !ok || dst == "" {
+	var temps []string
+	defer func() {
+		for _, dir := range temps {
+			os.RemoveAll(dir)
+		}
+	}()
+	stage := func(src, dst string) (int64, error) {
+		tmp, err := os.MkdirTemp(filepath.Dir(dst), ".kurogane-restore-")
+		if err != nil {
+			return 0, err
+		}
+		temps = append(temps, tmp)
+		staged := filepath.Join(tmp, "new")
+		size, err := copyTree(src, staged)
+		if err != nil {
+			return 0, err
+		}
+		files = append(files, replacement{dst: dst, staged: staged})
+		return size, nil
+	}
+	for _, db := range []struct{ name, dst string }{{"kurogane.db", o.MetaDB}, {"agent.db", o.AgentDB}} {
+		if _, ok := m.Files[db.name]; !ok || db.dst == "" {
 			continue
 		}
-		if err := os.Rename(dst, dst+suffix); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return done, err
+		if _, err := stage(filepath.Join(dir, db.name), db.dst); err != nil {
+			return nil, err
 		}
-		// stale WAL/SHM from the old database must not be replayed onto the restored file
-		os.Remove(dst + "-wal")
-		os.Remove(dst + "-shm")
-		if err := copyFile(filepath.Join(dir, f), dst); err != nil {
-			return done, err
+		if db.name == "kurogane.db" {
+			// keep the original SQLite sidecars with the pre-restore database
+			for _, ext := range []string{"-wal", "-shm"} {
+				files = append(files, replacement{dst: db.dst + ext})
+			}
 		}
-		done = append(done, dst)
+		done = append(done, db.dst)
 	}
 	if m.VMSnapshot != "" && o.VMDir != "" {
-		// VM restores by copying the snapshot contents into storageDataPath while it is stopped
 		src := filepath.Join(dir, "vm")
-		ents, err := os.ReadDir(src)
+		entries, err := os.ReadDir(src)
 		if err != nil {
-			return done, err
+			return nil, err
 		}
-		for _, e := range ents {
-			p := filepath.Join(o.VMDir, e.Name())
-			if err := os.Rename(p, p+suffix); err != nil && !errors.Is(err, os.ErrNotExist) {
-				return done, err
+		if len(entries) == 0 {
+			return nil, errors.New("empty VictoriaMetrics snapshot")
+		}
+		if err := os.MkdirAll(o.VMDir, 0700); err != nil {
+			return nil, err
+		}
+		var total int64
+		for _, e := range entries {
+			n, err := stage(filepath.Join(src, e.Name()), filepath.Join(o.VMDir, e.Name()))
+			if err != nil {
+				return nil, err
 			}
-			if _, err := copyTree(filepath.Join(src, e.Name()), p); err != nil {
-				return done, err
-			}
+			total += n
+		}
+		if total != m.VMBytes {
+			return nil, fmt.Errorf("VictoriaMetrics snapshot size mismatch: got %d bytes, expected %d", total, m.VMBytes)
 		}
 		done = append(done, o.VMDir)
+	}
+	suffix := ".pre-restore-" + time.Now().Format("20060102-150405.000000000")
+	rollback := func(cause error) error {
+		for i := len(files) - 1; i >= 0; i-- {
+			f := files[i]
+			if f.installed {
+				if err := os.Rename(f.dst, f.staged); err != nil {
+					cause = errors.Join(cause, fmt.Errorf("undo install: %w", err))
+					continue
+				}
+			}
+			if f.saved {
+				if err := os.Rename(f.dst+suffix, f.dst); err != nil {
+					cause = errors.Join(cause, fmt.Errorf("restore original: %w", err))
+				}
+			}
+		}
+		return cause
+	}
+	for i := range files {
+		f := &files[i]
+		err := os.Rename(f.dst, f.dst+suffix)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return nil, rollback(err)
+		}
+		f.saved = err == nil
+		if f.staged != "" {
+			if err := os.Rename(f.staged, f.dst); err != nil {
+				return nil, rollback(err)
+			}
+			f.installed = true
+		}
 	}
 	return done, nil
 }

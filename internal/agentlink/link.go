@@ -20,6 +20,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -88,14 +89,15 @@ type Link struct {
 	Sites     func() sites.Inventory
 	ApplySite func(ctx context.Context, id string, enabled bool) (db.SiteChange, error)
 
-	mu      sync.Mutex
-	out     []*pb.AgentMessage
-	samples []*pb.AgentMessage
-	sys     collector.SystemInfo
-	wake    chan struct{}
-	alerts  map[string]string // event id -> forwarded state signature
-	scanID  string
-	siteSig string // signature of the last site inventory sent
+	mu       sync.Mutex
+	out      []*pb.AgentMessage
+	samples  []*pb.AgentMessage
+	sys      collector.SystemInfo
+	wake     chan struct{}
+	alerts   map[string]string // event id -> forwarded state signature
+	lastPoll time.Time
+	scanID   string
+	siteSig  string // signature of the last site inventory sent
 }
 
 func (l *Link) init() {
@@ -192,11 +194,18 @@ func (l *Link) poll(ctx context.Context) {
 // PollOnce forwards alert events changed since the last call and the latest scan if new.
 func (l *Link) PollOnce(ctx context.Context) {
 	l.init()
-	evs, err := l.DB.ListEvents(ctx, db.EventFilter{Since: time.Now().Add(-24 * time.Hour), Limit: 500})
+	now := time.Now()
+	l.mu.Lock()
+	since := l.lastPoll
+	l.mu.Unlock()
+	if since.IsZero() {
+		since = now.Add(-24 * time.Hour)
+	}
+	evs, err := l.DB.ListEvents(ctx, db.EventFilter{ActiveOrResolvedSince: since, Limit: math.MaxInt})
 	if err == nil {
 		keep := map[string]string{}
 		for _, e := range evs {
-			sig := e.State + "|" + e.ResolvedAt.String()
+			sig := e.State + "|" + e.Severity + "|" + e.ResolvedAt.String()
 			keep[e.ID] = sig
 			l.mu.Lock()
 			same := l.alerts[e.ID] == sig
@@ -210,6 +219,8 @@ func (l *Link) PollOnce(ctx context.Context) {
 		}
 		l.mu.Lock()
 		l.alerts = keep
+		// overlap one poll so a resolution saved during the query is picked up
+		l.lastPoll = now.Add(-10 * time.Second)
 		l.mu.Unlock()
 	}
 	l.pushSites(false)

@@ -53,6 +53,10 @@ const (
 
 var sevRank = map[string]int{"info": 0, "warning": 1, "critical": 2}
 
+func Escalated(previous, current string) bool {
+	return sevRank[current] > sevRank[previous]
+}
+
 type rule struct {
 	db.AlertRule
 	n    node // nil for externally fired rules
@@ -354,7 +358,7 @@ func (e *Engine) raise(ctx context.Context, r *rule, fp string, labels map[strin
 	state := "firing"
 	if isOpen {
 		repeat := e.repeat(r.ID)
-		escalated := sevRank[sev] > sevRank[ev.Severity]
+		escalated := Escalated(ev.Severity, sev)
 		if !escalated && (ev.State == "acknowledged" || now.Sub(ev.LastSentAt) < repeat) {
 			return
 		}
@@ -363,7 +367,7 @@ func (e *Engine) raise(ctx context.Context, r *rule, fp string, labels map[strin
 		}
 		ev.Severity, ev.Summary = sev, title
 	} else {
-		payload, _ := json.Marshal(map[string]any{"labels": labels, "value": v, "text": text, "fields": fields})
+		payload, _ := json.Marshal(map[string]any{"once": once, "labels": labels, "value": v, "text": text, "fields": fields})
 		ev = db.AlertEvent{ID: db.NewID(), RuleID: r.ID, ServerID: e.d.ServerID, Fingerprint: fp, State: "firing",
 			Severity: sev, Summary: title, StartedAt: started, Payload: payload}
 	}

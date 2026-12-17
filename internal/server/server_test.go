@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/tb12as/kurogane/internal/agentlink"
+	"github.com/tb12as/kurogane/internal/alert"
 	"github.com/tb12as/kurogane/internal/api"
 	"github.com/tb12as/kurogane/internal/auth"
 	"github.com/tb12as/kurogane/internal/collector"
@@ -354,7 +355,7 @@ func TestAgentRoundTrip(t *testing.T) {
 		return len(a) == 1 && a[0].ServerID == srv.ID
 	})
 	ev := db.AlertEvent{ID: "e1", RuleID: "high_cpu", Fingerprint: "high_cpu", State: "firing", Severity: "warning",
-		Summary: "CPU 95%", StartedAt: time.Now()}
+		Summary: "CPU 95%", StartedAt: time.Now().Add(-25 * time.Hour)}
 	_ = l.DB.SaveEvent(ctx, ev)
 	l.PollOnce(ctx)
 	l.PollOnce(ctx) // unchanged: not re-sent
@@ -363,6 +364,41 @@ func TestAgentRoundTrip(t *testing.T) {
 	if err != nil || got.ServerID != srv.ID {
 		t.Fatal(got, err)
 	}
+	ev.Severity = "critical"
+	if err := l.DB.SaveEvent(ctx, ev); err != nil {
+		t.Fatal(err)
+	}
+	l.PollOnce(ctx)
+	eventually(t, "escalation", func() bool {
+		e.n.mu.Lock()
+		defer e.n.mu.Unlock()
+		return len(e.n.got) == 2 && e.n.got[1].Severity == "critical"
+	})
+	ev.State, ev.ResolvedAt = "resolved", time.Now()
+	if err := l.DB.SaveEvent(ctx, ev); err != nil {
+		t.Fatal(err)
+	}
+	l.PollOnce(ctx)
+	eventually(t, "resolution after 25 hours", func() bool {
+		states := e.n.states()
+		return len(states) == 3 && states[2] == "high_cpu:resolved"
+	})
+	eng, err := alert.NewEngine(alert.Deps{DB: l.DB, Cfg: l.Cfg})
+	if err != nil {
+		t.Fatal(err)
+	}
+	eng.Fire(ctx, alert.Event{Rule: "ssh_rolled_back", Once: true, Text: "rollback"})
+	l.PollOnce(ctx)
+	l.PollOnce(ctx)
+	eventually(t, "one-shot firing", func() bool {
+		states := e.n.states()
+		return len(states) == 4 && states[3] == "ssh_rolled_back:firing"
+	})
+	events, err := e.c.DB.ListEvents(ctx, db.EventFilter{State: "open", ServerID: srv.ID})
+	if err != nil || len(events) != 0 {
+		t.Fatalf("still open: %v %v", events, err)
+	}
+
 }
 
 func TestOfflineDetection(t *testing.T) {

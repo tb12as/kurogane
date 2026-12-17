@@ -223,12 +223,13 @@ type AuditFilter struct {
 }
 
 type EventFilter struct {
-	Until    time.Time
-	State    string
-	RuleID   string
-	ServerID string
-	Since    time.Time
-	Limit    int
+	ActiveOrResolvedSince time.Time
+	Until                 time.Time
+	State                 string
+	RuleID                string
+	ServerID              string
+	Since                 time.Time
+	Limit                 int
 }
 
 type EnrollToken struct {

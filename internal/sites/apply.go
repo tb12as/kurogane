@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"os"
 	"path"
 	"slices"
 	"sort"
@@ -17,6 +18,8 @@ import (
 	"github.com/tb12as/kurogane/internal/audit"
 	"github.com/tb12as/kurogane/internal/db"
 	"github.com/tb12as/kurogane/internal/executor"
+	"github.com/tb12as/kurogane/internal/hostfs"
+	"github.com/tb12as/kurogane/internal/store"
 	"github.com/tb12as/kurogane/internal/webconf"
 )
 
@@ -265,6 +268,16 @@ func (m *Manager) Apply(ctx context.Context, id string, enable bool) (db.SiteCha
 		return db.SiteChange{}, ErrBusy
 	}
 	defer m.applyMu.Unlock()
+	if m.d.Store != nil {
+		var existing pending
+		err := m.d.Store.Get(pendingBucket, pendingKey, &existing)
+		if err == nil {
+			return db.SiteChange{}, refuse("site change %s still requires rollback", existing.Change.ID)
+		}
+		if !errors.Is(err, store.ErrNotFound) {
+			return db.SiteChange{}, err
+		}
+	}
 	p, err := m.Plan(ctx, id, enable)
 	if err != nil {
 		return db.SiteChange{}, err
@@ -302,21 +315,22 @@ func (m *Manager) Apply(ctx context.Context, id string, enable bool) (db.SiteCha
 	for i := len(p.Ops) - 1; i >= 0; i-- {
 		pd.Undo = append(pd.Undo, p.Ops[i].Undo())
 	}
-	m.savePending(&pd)
+	if err := m.savePending(&pd); err != nil {
+		return db.SiteChange{}, err
+	}
 	fail := func(status, msg string, reload bool) (db.SiteChange, error) {
-		m.undo(ctx, pd.Undo)
-		if reload {
-			m.reload(ctx, w.Unit)
-		}
+		ctx := context.WithoutCancel(ctx)
 		ch.Status, ch.Error = status, msg
-		m.finish(ctx, ch, p)
-		if status == "rolled_back" && m.d.Fire != nil {
-			m.d.Fire(ctx, alert.Event{Rule: "site_change_rolled_back", Severity: "critical", Once: true,
-				Title:  fmt.Sprintf("%s of %s rolled back", strings.ToUpper(p.Action[:1])+p.Action[1:], p.Site.Name),
-				Text:   msg + " The previous configuration was restored and " + w.Unit + " reloaded.",
-				Labels: map[string]string{"site": p.Site.Name}, Fields: map[string]string{"Change": ch.Ops}})
+		if err := m.undo(ctx, &pd, reload); err != nil {
+			ch.Status = "failed"
+			ch.Error += " Rollback failed: " + err.Error()
+			m.rollbackAlert(ctx, ch)
+		} else if reload {
+			ch.Error += " The previous configuration was restored and " + w.Unit + " reloaded."
+			m.rollbackAlert(ctx, ch)
 		}
-		return ch, fmt.Errorf("%s", msg)
+		m.finish(ctx, ch, p)
+		return ch, errors.New(ch.Error)
 	}
 
 	for i, o := range p.Ops {
@@ -326,8 +340,7 @@ func (m *Manager) Apply(ctx context.Context, id string, enable bool) (db.SiteCha
 		}
 	}
 	if ok, msg := configTest(ctx, m.d.Ex, w.Kind); !ok {
-		return fail("failed", fmt.Sprintf("`%s` rejected the change: %s. The file move was undone; nothing was "+
-			"reloaded.", testCmd(w.Kind), msg), false)
+		return fail("failed", fmt.Sprintf("`%s` rejected the change: %s (nothing was reloaded).", testCmd(w.Kind), msg), false)
 	}
 	if err := m.reload(ctx, w.Unit); err != nil {
 		return fail("rolled_back", fmt.Sprintf("systemctl reload %s failed: %s.", w.Unit, errText(err)), true)
@@ -337,6 +350,9 @@ func (m *Manager) Apply(ctx context.Context, id string, enable bool) (db.SiteCha
 	}
 	if lost := m.lost(ctx, watch); len(lost) > 0 {
 		return fail("rolled_back", fmt.Sprintf("%s stopped answering after the reload.", strings.Join(lost, ", ")), true)
+	}
+	if err := m.clearPending(); err != nil {
+		return fail("rolled_back", err.Error(), true)
 	}
 	ch.Status = "applied"
 	m.finish(ctx, ch, p)
@@ -399,12 +415,62 @@ func (m *Manager) do(o FileOp) error {
 	return m.d.Ex.RenameSite(o.From, o.To)
 }
 
-func (m *Manager) undo(_ context.Context, ops []FileOp) {
-	for _, o := range ops {
-		if err := m.do(o); err != nil {
-			slog.Error("site change undo failed: restore by hand", "op", o.String(), "err", err)
+// a restart can occur between a file move and saving its completion
+func (o FileOp) restored() bool {
+	info, err := os.Lstat(hostfs.P(o.To))
+	switch o.Op {
+	case "unlink":
+		return errors.Is(err, os.ErrNotExist)
+	case "link":
+		target, err := os.Readlink(hostfs.P(o.To))
+		if err != nil {
+			return false
+		}
+		if !path.IsAbs(target) {
+			target = path.Join(path.Dir(o.To), target)
+		}
+		return path.Clean(target) == o.From
+	default:
+		if err != nil || !info.Mode().IsRegular() {
+			return false
+		}
+		_, err = os.Lstat(hostfs.P(o.From))
+		return errors.Is(err, os.ErrNotExist)
+	}
+}
+
+func (m *Manager) undo(ctx context.Context, p *pending, reload bool) error {
+	for len(p.Undo) > 0 {
+		o := p.Undo[0]
+		if err := m.do(o); err != nil && !o.restored() {
+			return fmt.Errorf("%s: %w", o, err)
+		}
+		p.Undo = p.Undo[1:]
+		if err := m.savePending(p); err != nil {
+			return err
 		}
 	}
+	if reload {
+		if err := m.reload(ctx, p.Unit); err != nil {
+			return fmt.Errorf("reload %s: %w", p.Unit, err)
+		}
+		if _, err := m.d.Ex.Run(ctx, "systemctl", "is-active", "--quiet", p.Unit); err != nil {
+			return fmt.Errorf("%s is not active: %w", p.Unit, err)
+		}
+	}
+	return m.clearPending()
+}
+
+func (m *Manager) rollbackAlert(ctx context.Context, ch db.SiteChange) {
+	if m.d.Fire == nil {
+		return
+	}
+	title := "Site change of " + ch.SiteName + " rolled back"
+	if ch.Status == "failed" {
+		title = "Site rollback failed for " + ch.SiteName
+	}
+	m.d.Fire(ctx, alert.Event{Rule: "site_change_rolled_back", Severity: "critical", Once: true,
+		Title: title, Text: ch.Error, Labels: map[string]string{"site": ch.SiteName}, Fields: map[string]string{"Change": ch.Ops}})
 }
 
 func (m *Manager) reload(ctx context.Context, unit string) error {
@@ -412,9 +478,8 @@ func (m *Manager) reload(ctx context.Context, unit string) error {
 	return err
 }
 
-// finish records the change, clears the pending marker and rescans.
+// finish records the change and rescans.
 func (m *Manager) finish(ctx context.Context, ch db.SiteChange, p *Plan) {
-	m.clearPending()
 	if m.d.DB != nil {
 		if err := m.d.DB.SaveSiteChange(context.WithoutCancel(ctx), ch); err != nil {
 			slog.Error("save site change", "err", err)
@@ -430,43 +495,43 @@ func (m *Manager) finish(ctx context.Context, ch db.SiteChange, p *Plan) {
 	}
 }
 
-func (m *Manager) savePending(p *pending) {
+func (m *Manager) savePending(p *pending) error {
 	if m.d.Store == nil {
-		return
+		return nil
 	}
-	if err := m.d.Store.Put(pendingBucket, pendingKey, p); err != nil {
-		slog.Error("save pending site change", "err", err)
-	}
+	return m.d.Store.Put(pendingBucket, pendingKey, p)
 }
 
-func (m *Manager) clearPending() {
-	if m.d.Store != nil {
-		_ = m.d.Store.Delete(pendingBucket, pendingKey)
+func (m *Manager) clearPending() error {
+	if m.d.Store == nil {
+		return nil
 	}
+	return m.d.Store.Delete(pendingBucket, pendingKey)
 }
 
-// resume undoes a change the agent was applying when it stopped.
 func (m *Manager) resume(ctx context.Context) {
 	if m.d.Store == nil {
 		return
 	}
+	m.applyMu.Lock()
+	defer m.applyMu.Unlock()
 	var p pending
 	if err := m.d.Store.Get(pendingBucket, pendingKey, &p); err != nil || p.Change.ID == "" {
 		return
 	}
-	slog.Warn("undoing a site change interrupted by an agent restart", "site", p.Change.SiteName)
-	m.undo(ctx, p.Undo)
-	_ = m.reload(ctx, p.Unit)
-	p.Change.Status, p.Change.Error = "rolled_back", "the agent stopped while applying the change; it was undone on restart."
-	m.clearPending()
+	ctx = context.WithoutCancel(ctx)
+	if err := m.undo(ctx, &p, true); err != nil {
+		p.Change.Status, p.Change.Error = "failed", "Site rollback failed: "+err.Error()
+		slog.Error("site rollback failed", "err", err)
+	} else {
+		p.Change.Status, p.Change.Error = "rolled_back", "The interrupted site change was undone and "+p.Unit+" reloaded."
+	}
 	if m.d.DB != nil {
-		_ = m.d.DB.SaveSiteChange(ctx, p.Change)
+		if err := m.d.DB.SaveSiteChange(ctx, p.Change); err != nil {
+			slog.Error("save site change", "err", err)
+		}
 	}
-	if m.d.Fire != nil {
-		m.d.Fire(ctx, alert.Event{Rule: "site_change_rolled_back", Severity: "critical", Once: true,
-			Title: "Site change of " + p.Change.SiteName + " rolled back", Text: p.Change.Error,
-			Labels: map[string]string{"site": p.Change.SiteName}})
-	}
+	m.rollbackAlert(ctx, p.Change)
 }
 
 // Changes lists the site change history.

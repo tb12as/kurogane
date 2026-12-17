@@ -221,20 +221,30 @@ func TestApplyReloadFails(t *testing.T) {
 	r := setup(t)
 	r.ex.Errors["systemctl reload nginx"] = &executor.RunError{Cmd: "systemctl reload nginx", Stderr: "Job failed"}
 	ch, err := r.m.Apply(ctx, r.id("_"), false)
-	if err == nil || ch.Status != "rolled_back" || !r.exists("etc/nginx/sites-enabled/default") {
+	if err == nil || ch.Status != "failed" || !r.exists("etc/nginx/sites-enabled/default") {
 		t.Fatalf("change = %+v %v", ch, err)
 	}
 	if len(r.f.evs) != 1 || r.f.evs[0].Rule != "site_change_rolled_back" || !r.f.evs[0].Once ||
 		!strings.Contains(r.f.evs[0].Text, "systemctl reload nginx failed: Job failed.") {
 		t.Fatalf("alert = %+v", r.f.evs)
 	}
+	if !strings.Contains(r.f.evs[0].Title, "failed") {
+		t.Fatal("reported rollback success")
+	}
+	delete(r.ex.Errors, "systemctl reload nginx")
+	r.m.resume(ctx)
+	cs, err := r.m.Changes(ctx)
+	if err != nil || len(cs) != 1 || cs[0].Status != "rolled_back" {
+		t.Fatalf("retry: %v, %v", cs, err)
+	}
+
 }
 
 func TestApplyInactiveAfterReload(t *testing.T) {
 	r := setup(t)
 	r.ex.Errors["systemctl is-active --quiet nginx"] = errors.New("inactive")
 	ch, err := r.m.Apply(ctx, r.id("_"), false)
-	if err == nil || ch.Status != "rolled_back" || !strings.Contains(ch.Error, "not active") {
+	if err == nil || ch.Status != "failed" || !strings.Contains(ch.Error, "not active") {
 		t.Fatalf("change = %+v %v", ch, err)
 	}
 }
@@ -284,7 +294,9 @@ func TestResume(t *testing.T) {
 	pd := pending{Change: db.SiteChange{ID: "c1", SiteName: "_", Kind: "nginx", Action: "disable", Status: "applying",
 		TS: time.Now()}, Unit: "nginx", Undo: []FileOp{{Op: "link", From: "/etc/nginx/sites-available/default",
 		To: "/etc/nginx/sites-enabled/default"}}}
-	r.m.savePending(&pd)
+	if err := r.m.savePending(&pd); err != nil {
+		t.Fatal(err)
+	}
 	r.m.resume(ctx)
 	if !r.exists("etc/nginx/sites-enabled/default") || !r.ex.Called("systemctl reload nginx") {
 		t.Fatal("not restored")
@@ -334,5 +346,43 @@ func TestReloadAndConfig(t *testing.T) {
 	}
 	if _, _, err := r.m.Config(ctx, "nope"); !errors.Is(err, ErrNotFound) {
 		t.Fatal(err)
+	}
+}
+
+func TestFailedUndoRetainsRecovery(t *testing.T) {
+	r := setup(t)
+	r.ex.Errors["systemctl is-active --quiet nginx"] = errors.New("inactive")
+	r.ex.Errors["unlink-site /etc/nginx/sites-enabled/old"] = os.ErrPermission
+	ch, err := r.m.Apply(ctx, r.id("old.example.org"), true)
+	if err == nil || ch.Status != "failed" || !strings.Contains(ch.Error, "permission denied") {
+		t.Fatal(ch, err)
+	}
+	if _, err := r.m.Apply(ctx, r.id("_"), false); !errors.Is(err, ErrRefused) {
+		t.Fatal("pending recovery overwritten", err)
+	}
+	r.m.resume(ctx)
+	var pd pending
+	if err := r.st.Get(pendingBucket, pendingKey, &pd); err != nil || pd.Change.ID != ch.ID {
+		t.Fatal("lost recovery record", err)
+	}
+	clear(r.ex.Errors)
+	r.m.resume(ctx)
+	if r.exists("etc/nginx/sites-enabled/old") {
+		t.Fatal("site still enabled")
+	}
+	if err := r.st.Get(pendingBucket, pendingKey, &pd); !errors.Is(err, store.ErrNotFound) {
+		t.Fatal("recovery still pending", err)
+	}
+}
+
+func TestResumeAlreadyRestored(t *testing.T) {
+	r := setup(t)
+	pd := pending{Change: db.SiteChange{ID: "c2", SiteName: "_", Kind: "nginx", Action: "disable", TS: time.Now()}, Unit: "nginx", Undo: []FileOp{{Op: "link", From: "/etc/nginx/sites-available/default", To: "/etc/nginx/sites-enabled/default"}}}
+	if err := r.m.savePending(&pd); err != nil {
+		t.Fatal(err)
+	}
+	r.m.resume(ctx)
+	if err := r.st.Get(pendingBucket, pendingKey, &pd); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("still pending: %v", err)
 	}
 }

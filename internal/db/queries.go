@@ -673,6 +673,10 @@ func (s *SQLite) OpenEvent(ctx context.Context, fp string) (AlertEvent, error) {
 
 func (s *SQLite) ListEvents(ctx context.Context, f EventFilter) ([]AlertEvent, error) {
 	q, args := "SELECT "+eventCols+" FROM alert_events WHERE started_at >= ?", []any{unix(f.Since)}
+	if !f.ActiveOrResolvedSince.IsZero() {
+		q += " AND (state!='resolved' OR resolved_at >= ?)"
+		args = append(args, unix(f.ActiveOrResolvedSince))
+	}
 	if !f.Until.IsZero() {
 		q += " AND started_at < ?"
 		until := unix(f.Until)

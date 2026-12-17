@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/tb12as/kurogane/internal/alert"
 	"github.com/tb12as/kurogane/internal/config"
 	"github.com/tb12as/kurogane/internal/db"
 	"github.com/tb12as/kurogane/internal/notify"
@@ -15,7 +16,7 @@ import (
 )
 
 // agentAlert stores an agent's alert event under the server id and routes state changes.
-// Dedup: one notification per (server, fingerprint) transition; re-sent events with an unchanged state are silent.
+// repeated states are silent unless severity escalates
 func (c *Central) agentAlert(ctx context.Context, id string, a *pb.AlertEvent) {
 	ev := db.AlertEvent{ID: id + ":" + a.Id, RuleID: a.Rule, ServerID: id, Fingerprint: id + ":" + a.Fingerprint,
 		State: a.State, Severity: a.Severity, Summary: a.Summary, StartedAt: unixOr0(a.StartedAt),
@@ -23,14 +24,16 @@ func (c *Central) agentAlert(ctx context.Context, id string, a *pb.AlertEvent) {
 	if json.Valid([]byte(a.Payload)) {
 		ev.Payload = json.RawMessage(a.Payload)
 	}
+	escalated := false
 	notifyIt := true
 	if prev, err := c.DB.GetEvent(ctx, ev.ID); err == nil {
-		notifyIt = prev.State != ev.State
+		escalated = ev.State != "resolved" && alert.Escalated(prev.Severity, ev.Severity)
+		notifyIt = prev.State != ev.State || escalated
 		ev.LastSentAt, ev.AckedAt, ev.AckedBy, ev.Noise = prev.LastSentAt, prev.AckedAt, prev.AckedBy, prev.Noise
 	} else if open, err := c.DB.OpenEvent(ctx, ev.Fingerprint); err == nil && open.ID != ev.ID && ev.State == "firing" {
 		notifyIt = false // same condition already firing under another event id (agent restart)
 	}
-	if notifyIt && ev.State != "firing" && ev.State != "resolved" {
+	if notifyIt && !escalated && ev.State != "firing" && ev.State != "resolved" {
 		notifyIt = false
 	}
 	if notifyIt {
@@ -41,6 +44,13 @@ func (c *Central) agentAlert(ctx context.Context, id string, a *pb.AlertEvent) {
 		return
 	}
 	if notifyIt {
+		var payload struct {
+			Once bool `json:"once"`
+		}
+		_ = json.Unmarshal(ev.Payload, &payload)
+		if escalated || payload.Once {
+			ev.State, ev.ResolvedAt = "firing", time.Time{}
+		}
 		c.route(ctx, id, ev)
 	}
 }
@@ -166,7 +176,7 @@ func (c *Central) route(ctx context.Context, id string, ev db.AlertEvent) {
 		want[n] = true
 	}
 	a := notify.Alert{ID: ev.ID, Rule: ev.RuleID, Server: srv.Name, Severity: ev.Severity, State: ev.State,
-		Title: ev.Summary, Text: ev.Summary, StartedAt: ev.StartedAt, DashboardURL: c.Cfg.DashboardURL}
+		Title: ev.Summary, Text: ev.Summary, StartedAt: ev.StartedAt, ResolvedAt: ev.ResolvedAt, DashboardURL: c.Cfg.DashboardURL}
 	for _, ch := range c.channels(ctx) {
 		if !want[ch.Name] {
 			continue
