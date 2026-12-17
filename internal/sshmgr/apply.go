@@ -29,7 +29,7 @@ const (
 	backupRoot    = "/var/lib/kurogane/backups/ssh/"
 )
 
-// Pending is an applied, unconfirmed sshd change; persisted so the rollback survives restarts.
+// Pending stores the original files before the first live write.
 type Pending struct {
 	Change  db.SSHChange       `json:"change"`
 	Files   map[string]*string `json:"files"` // previous content, nil = did not exist
@@ -348,10 +348,19 @@ func (m *Manager) SafeApply(ctx context.Context, set map[string]string, rollback
 func (m *Manager) SafeApplyFrom(ctx context.Context, set map[string]string, rollback time.Duration, session string) (db.SSHChange, error) {
 	m.applyMu.Lock()
 	defer m.applyMu.Unlock()
-	if p, ok := m.pending(); ok {
+	var existing Pending
+	if m.d.Store == nil {
+		return db.SSHChange{}, errors.New("cannot apply sshd change without rollback storage")
+	}
+	if err := m.d.Store.Get(pendingBucket, pendingKey, &existing); err == nil {
+		if !existing.confirmable(m.now()) {
+			return db.SSHChange{}, fmt.Errorf("sshd change %s requires rollback before another change", existing.Change.ID)
+		}
 		return db.SSHChange{}, fmt.Errorf("sshd change %s is waiting for confirmation until %s: run `kurogane ssh "+
-			"confirm` from a new SSH session, or wait for the automatic rollback", p.Change.ID,
-			p.Change.Deadline.Format("15:04:05"))
+			"confirm` from a new SSH session, or wait for the automatic rollback", existing.Change.ID,
+			existing.Change.Deadline.Format("15:04:05"))
+	} else if !errors.Is(err, store.ErrNotFound) {
+		return db.SSHChange{}, fmt.Errorf("read sshd recovery record: %w", err)
 	}
 	if rollback <= 0 {
 		rollback = m.d.Cfg.SSH.RollbackTimeout
@@ -397,31 +406,10 @@ func (m *Manager) SafeApplyFrom(ctx context.Context, set map[string]string, roll
 	if err := m.d.Ex.WriteFile(bdir+"/manifest.json", manifest, 0o600); err != nil {
 		return db.SSHChange{}, fmt.Errorf("backup manifest: %w", err)
 	}
-	// 3. apply and reload (not restart)
-	for _, f := range sortedFiles(plan.files) {
-		if err := m.d.Ex.WriteFile(f, plan.files[f], 0o600); err != nil {
-			m.restore(ctx, p)
-			return db.SSHChange{}, fmt.Errorf("write %s: %w (previous config restored)", f, err)
-		}
-	}
-	if err := m.reload(ctx, p.Unit); err != nil {
-		m.restore(ctx, p)
-		_ = m.reload(ctx, p.Unit)
-		return db.SSHChange{}, fmt.Errorf("reload sshd: %w (previous config restored)", err)
-	}
-	if eff, err := m.Settings(ctx); err == nil {
-		for k, v := range plan.Set {
-			if got := eff[strings.ToLower(k)]; !strings.EqualFold(got, v) && !equivalent(k, got, v) {
-				m.restore(ctx, p)
-				_ = m.reload(ctx, p.Unit)
-				return db.SSHChange{}, fmt.Errorf("after reload sshd reports %s %q, not %q (previous config restored)", k, got, v)
-			}
-		}
-	}
-	// 4. rollback timer
+	// an interrupted apply must be undone immediately, before confirmation is possible
 	keys := sortedKeys(plan.Set)
 	ch := db.SSHChange{ID: id, ServerID: m.d.ServerID, Actor: audit.From(ctx).Actor, Setting: strings.Join(keys, ","),
-		Status: "pending", TS: m.now(), Deadline: m.now().Add(rollback), BackupPath: bdir}
+		Status: "applying", TS: m.now(), BackupPath: bdir}
 	if len(keys) == 1 {
 		ch.OldValue, ch.NewValue = plan.Old[keys[0]], plan.Set[keys[0]]
 	} else {
@@ -431,11 +419,39 @@ func (m *Manager) SafeApplyFrom(ctx context.Context, set map[string]string, roll
 	}
 	p.Change = ch
 	if err := m.d.Store.Put(pendingBucket, pendingKey, p); err != nil {
-		m.restore(ctx, p)
-		_ = m.reload(ctx, p.Unit)
-		return db.SSHChange{}, fmt.Errorf("persist pending change: %w (previous config restored)", err)
+		return db.SSHChange{}, fmt.Errorf("persist sshd recovery record: %w (nothing was changed)", err)
 	}
-	_ = m.d.DB.SaveSSHChange(ctx, ch)
+	fail := func(cause error) (db.SSHChange, error) {
+		if err := m.rollbackLocked(ctx, p, cause.Error()); err != nil {
+			return db.SSHChange{}, fmt.Errorf("%w (rollback failed: %w)", cause, err)
+		}
+		return db.SSHChange{}, fmt.Errorf("%w (previous config restored)", cause)
+	}
+	for _, f := range sortedFiles(plan.files) {
+		if err := m.d.Ex.WriteFile(f, plan.files[f], 0o600); err != nil {
+			return fail(fmt.Errorf("write %s: %w", f, err))
+		}
+	}
+	if err := m.reload(ctx, p.Unit); err != nil {
+		return fail(fmt.Errorf("reload sshd: %w", err))
+	}
+	eff, err := m.Settings(ctx)
+	if err != nil {
+		return fail(fmt.Errorf("verify sshd settings: %w", err))
+	}
+	for k, v := range plan.Set {
+		if got := eff[strings.ToLower(k)]; !strings.EqualFold(got, v) && !equivalent(k, got, v) {
+			return fail(fmt.Errorf("after reload sshd reports %s %q, not %q", k, got, v))
+		}
+	}
+	ch.Status, ch.Deadline = "pending", m.now().Add(rollback)
+	p.Change = ch
+	if err := m.d.Store.Put(pendingBucket, pendingKey, p); err != nil {
+		return fail(fmt.Errorf("persist pending change: %w", err))
+	}
+	if err := m.d.DB.SaveSSHChange(ctx, ch); err != nil {
+		return fail(fmt.Errorf("record sshd change: %w", err))
+	}
 	m.d.Audit.Record(ctx, "ssh.config.apply", ch.Setting, plan.Old, plan.Set)
 	m.fire(ctx, alert.Event{Rule: "ssh_config_changed", Severity: "info", Once: true,
 		Text: fmt.Sprintf("%s changed %s (%s). Rollback at %s unless confirmed.", ch.Actor, ch.Setting, plan.Mode,
@@ -493,7 +509,8 @@ func (m *Manager) reload(ctx context.Context, unit string) error {
 	return err
 }
 
-func (m *Manager) restore(ctx context.Context, p Pending) {
+func (m *Manager) restore(ctx context.Context, p Pending) error {
+	var errs []error
 	for f, c := range p.Files {
 		var err error
 		if c == nil {
@@ -502,14 +519,31 @@ func (m *Manager) restore(ctx context.Context, p Pending) {
 			err = m.d.Ex.WriteFile(f, []byte(*c), 0o600)
 		}
 		if err != nil {
-			slog.Error("ssh restore failed", "file", f, "err", err)
+			errs = append(errs, fmt.Errorf("restore %s: %w", f, err))
 		}
 	}
+	if len(errs) > 0 {
+		return errors.Join(errs...)
+	}
+	if err := m.reload(ctx, p.Unit); err != nil {
+		return fmt.Errorf("reload sshd: %w", err)
+	}
+	return nil
+}
+
+func (p Pending) confirmable(now time.Time) bool {
+	return p.Change.Status == "pending" && now.Before(p.Change.Deadline)
 }
 
 func (m *Manager) pending() (Pending, bool) {
 	var p Pending
-	if m.d.Store == nil || m.d.Store.Get(pendingBucket, pendingKey, &p) != nil {
+	if m.d.Store == nil {
+		return p, false
+	}
+	if err := m.d.Store.Get(pendingBucket, pendingKey, &p); err != nil {
+		if !errors.Is(err, store.ErrNotFound) {
+			slog.Error("read sshd recovery record", "err", err)
+		}
 		return p, false
 	}
 	return p, true
@@ -518,28 +552,23 @@ func (m *Manager) pending() (Pending, bool) {
 // PendingChange returns the change awaiting confirmation, if any.
 func (m *Manager) PendingChange() (*db.SSHChange, bool) {
 	p, ok := m.pending()
-	if !ok {
+	if !ok || !p.confirmable(m.now()) {
 		return nil, false
 	}
 	return &p.Change, true
 }
 
 func (m *Manager) startTimer(p Pending) {
-	go func() {
-		t := time.NewTimer(time.Until(p.Change.Deadline))
-		defer t.Stop()
-		for {
-			select {
-			case id := <-m.confirm:
-				if id == p.Change.ID {
-					return
-				}
-			case <-t.C:
-				m.rollback(context.Background(), p.Change.ID, "no confirmation before "+p.Change.Deadline.Format("15:04:05"))
-				return
-			}
-		}
-	}()
+	m.timer = time.AfterFunc(p.Change.Deadline.Sub(m.now()), func() {
+		m.rollback(context.Background(), p.Change.ID, "no confirmation before "+p.Change.Deadline.Format("15:04:05"))
+	})
+}
+
+func (m *Manager) stopTimer() {
+	if m.timer != nil {
+		m.timer.Stop()
+		m.timer = nil
+	}
 }
 
 // Confirm keeps the pending change. session is the confirmer's SSH_CONNECTION ("" from the UI).
@@ -547,7 +576,7 @@ func (m *Manager) Confirm(ctx context.Context, session string) (db.SSHChange, er
 	m.applyMu.Lock()
 	defer m.applyMu.Unlock()
 	p, ok := m.pending()
-	if !ok {
+	if !ok || !p.confirmable(m.now()) {
 		return db.SSHChange{}, errors.New("no sshd change is pending confirmation")
 	}
 	if session != "" && p.Session != "" && session == p.Session {
@@ -560,10 +589,7 @@ func (m *Manager) Confirm(ctx context.Context, session string) (db.SSHChange, er
 	p.Change.Status = "confirmed"
 	_ = m.d.DB.SaveSSHChange(ctx, p.Change)
 	m.d.Audit.Record(ctx, "ssh.config.confirm", p.Change.ID, nil, map[string]string{"setting": p.Change.Setting})
-	select {
-	case m.confirm <- p.Change.ID:
-	default:
-	}
+	m.stopTimer()
 	m.publish("ssh", p.Change)
 	return p.Change, nil
 }
@@ -576,38 +602,67 @@ func (m *Manager) rollback(ctx context.Context, id, reason string) {
 	if !ok || p.Change.ID != id {
 		return
 	}
-	m.restore(ctx, p)
-	err := m.reload(ctx, p.Unit)
-	p.Change.Status = "rolled_back"
-	_ = m.d.DB.SaveSSHChange(ctx, p.Change)
-	_ = m.d.Store.Delete(pendingBucket, pendingKey)
+	m.rollbackLocked(ctx, p, reason)
+}
+
+func (m *Manager) rollbackLocked(ctx context.Context, p Pending, reason string) error {
+	m.stopTimer()
+	ctx = context.WithoutCancel(ctx)
+	id := p.Change.ID
 	actx := audit.WithActor(ctx, "system:rollback", "")
+	err := m.restore(ctx, p)
+	if err == nil {
+		restored := p.Change
+		restored.Status = "rolled_back"
+		if saveErr := m.d.DB.SaveSSHChange(ctx, restored); saveErr != nil {
+			slog.Error("record ssh rollback", "id", id, "err", saveErr)
+		}
+		err = m.d.Store.Delete(pendingBucket, pendingKey)
+	}
+	if err != nil {
+		slog.Error("ssh rollback failed, will retry", "id", id, "err", err)
+		if p.Change.Status != "failed" {
+			p.Change.Status = "failed"
+			if putErr := m.d.Store.Put(pendingBucket, pendingKey, p); putErr != nil {
+				slog.Error("record ssh rollback failure", "err", putErr)
+			}
+			if saveErr := m.d.DB.SaveSSHChange(ctx, p.Change); saveErr != nil {
+				slog.Error("record ssh rollback failure", "id", id, "err", saveErr)
+			}
+			m.d.Audit.Record(actx, "ssh.config.rollback_failed", id, nil, err.Error())
+			m.publish("ssh", p.Change)
+			m.fire(ctx, alert.Event{Rule: "ssh_rolled_back", Severity: "critical", Once: true,
+				Title: "SSH config rollback failed", Text: fmt.Sprintf("sshd change %s: %v. Check sshd on the console.", id, err)})
+		}
+		return err
+	}
+	p.Change.Status = "rolled_back"
 	m.d.Audit.Record(actx, "ssh.config.rollback", id, p.Change.NewValue, p.Change.OldValue)
 	text := fmt.Sprintf("sshd change %s (%s) was rolled back: %s.", id, p.Change.Setting, reason)
-	if err != nil {
-		text += " Reload failed: " + err.Error() + " - check sshd on the console."
-	}
 	m.fire(ctx, alert.Event{Rule: "ssh_rolled_back", Severity: "critical", Once: true, Text: text})
 	m.publish("ssh", p.Change)
 	slog.Warn("ssh change rolled back", "id", id, "reason", reason)
+	return nil
 }
 
-// resume restarts the timer of a change pending before an agent restart, or rolls back if it expired.
+// resume also retries incomplete rollbacks on the next sweep.
 func (m *Manager) resume(ctx context.Context) {
+	m.applyMu.Lock()
+	defer m.applyMu.Unlock()
 	p, ok := m.pending()
 	if !ok {
 		return
 	}
-	if !m.now().Before(p.Change.Deadline) {
-		m.rollback(ctx, p.Change.ID, "deadline passed while the agent was not running")
+	if !p.confirmable(m.now()) {
+		m.rollbackLocked(ctx, p, "interrupted change or expired confirmation deadline")
 		return
 	}
-	m.startTimer(p)
+	if m.timer == nil {
+		m.startTimer(p)
+	}
 }
 
 // Changes lists sshd change history.
 func (m *Manager) Changes(ctx context.Context) ([]db.SSHChange, error) {
 	return m.d.DB.ListSSHChanges(ctx, 100)
 }
-
-var _ = store.ErrNotFound

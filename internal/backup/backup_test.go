@@ -2,11 +2,13 @@ package backup
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/tb12as/kurogane/internal/config"
 	"github.com/tb12as/kurogane/internal/db"
@@ -66,12 +68,22 @@ func TestBackupRestore(t *testing.T) {
 		if fi, _ := os.Stat(filepath.Join(p, "kurogane.db")); fi.Mode().Perm() != 0o600 {
 			t.Fatalf("backup db mode %o", fi.Mode().Perm())
 		}
-		// distinct directory names need distinct seconds
-		last = filepath.Join(dest, prefix+"2000010"+string(rune('1'+i))+"-000000")
-		os.Rename(p, last)
+		// give each backup a distinct timestamp without sleeping
+		m.CreatedAt = time.Date(2000, 1, i+1, 0, 0, 0, 0, time.UTC)
+		b, err := json.Marshal(m)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(p, "manifest.json"), b, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		last = filepath.Join(dest, m.CreatedAt.Format(backupLayout))
+		if err := os.Rename(p, last); err != nil {
+			t.Fatal(err)
+		}
 	}
 	ents, _ := os.ReadDir(dest)
-	if len(ents) > 3 {
+	if len(ents) != 2 || ents[0].Name() != "kurogane-20000102-000000" {
 		t.Fatalf("keep not applied: %d", len(ents))
 	}
 
@@ -107,5 +119,40 @@ func TestBackupRestore(t *testing.T) {
 	os.WriteFile(filepath.Join(last, "kurogane.db"), []byte("x"), 0o600)
 	if _, err := Restore(last, RestoreOpts{MetaDB: cfg.MetaDB()}); err == nil {
 		t.Fatal("corrupt backup accepted")
+	}
+}
+
+func TestPrunePreservesUnrelatedDirectories(t *testing.T) {
+	dest := t.TempDir()
+	unrelated := map[string]string{
+		"kurogane-000-archive":             "",
+		"kurogane-20000101-000000":         "",
+		"kurogane-20000102-000000":         "{",
+		"kurogane-20000103-000000":         `{"created_at":"2000-01-04T00:00:00Z","files":{}}`,
+		"kurogane-20000104-000000":         `{"created_at":"2000-01-04T00:00:00Z","files":{}}`,
+		"kurogane-20000105-000000.partial": "",
+	}
+	for name, manifest := range unrelated {
+		dir := filepath.Join(dest, name)
+		if err := os.Mkdir(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if manifest != "" {
+			if err := os.WriteFile(filepath.Join(dir, "manifest.json"), []byte(manifest), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	cfg := &config.Config{DataDir: t.TempDir()}
+	meta, err := db.Open(cfg.MetaDB())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer meta.Close()
+	if _, _, err := Run(t.Context(), Options{Cfg: cfg, DB: meta, Dest: dest, Keep: 1}); err != nil {
+		t.Fatal(err)
+	}
+	if entries, err := os.ReadDir(dest); err != nil || len(entries) != len(unrelated)+1 {
+		t.Fatalf("unexpected pruning: %v, %v", entries, err)
 	}
 }

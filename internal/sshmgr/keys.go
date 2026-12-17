@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"os"
 	"path"
@@ -157,7 +158,10 @@ func (m *Manager) Keys(ctx context.Context, onlyUser string) ([]Key, error) {
 	if err != nil {
 		return nil, err
 	}
-	settings, _ := m.Settings(ctx)
+	settings, err := m.Settings(ctx)
+	if err != nil {
+		return nil, err
+	}
 	meta := map[string]db.SSHKey{}
 	if m.d.DB != nil {
 		rows, err := m.d.DB.ListKeys(ctx, m.d.ServerID, "")
@@ -176,8 +180,11 @@ func (m *Manager) Keys(ctx context.Context, onlyUser string) ([]Key, error) {
 		}
 		for _, f := range keyFiles(settings, u) {
 			b, err := m.d.Ex.ReadFile(f)
-			if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
 				continue
+			}
+			if err != nil {
+				return nil, fmt.Errorf("read %s: %w", f, err)
 			}
 			for _, pk := range parseAuthorizedKeys(b) {
 				fp := ssh.FingerprintSHA256(pk.pub)
@@ -337,20 +344,36 @@ func (m *Manager) AddKey(ctx context.Context, user, pubkey, label string, expire
 
 // RemoveKey removes a key by SHA256 fingerprint from user ("" = every user); returns count removed.
 func (m *Manager) RemoveKey(ctx context.Context, fingerprint, user string) (int, error) {
+	n, err := m.removeKey(ctx, fingerprint, user)
+	if err == nil && n == 0 {
+		return 0, fmt.Errorf("key %s not found in any authorized_keys file: list keys with `kurogane ssh keys list`",
+			fingerprint)
+	}
+	return n, err
+}
+
+func (m *Manager) removeKey(ctx context.Context, fingerprint, user string) (int, error) {
 	users, err := Users()
 	if err != nil {
 		return 0, err
 	}
-	settings, _ := m.Settings(ctx)
+	settings, err := m.Settings(ctx)
+	if err != nil {
+		return 0, err
+	}
 	n := 0
 	for _, u := range users {
 		if user != "" && u.Name != user {
 			continue
 		}
+		before := n
 		for _, f := range keyFiles(settings, u) {
 			b, err := m.d.Ex.ReadFile(f)
-			if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
 				continue
+			}
+			if err != nil {
+				return n, fmt.Errorf("read %s: %w", f, err)
 			}
 			nb, removed := dropKey(b, fingerprint)
 			if removed == 0 {
@@ -361,13 +384,14 @@ func (m *Manager) RemoveKey(ctx context.Context, fingerprint, user string) (int,
 				return n, fmt.Errorf("write %s: %w", f, err)
 			}
 			n += removed
-			_ = m.d.DB.DeleteKey(ctx, m.d.ServerID, u.Name, fingerprint)
 			m.d.Audit.Record(ctx, "ssh.key.remove", u.Name+" "+fingerprint, string(b), nil)
 		}
-	}
-	if n == 0 {
-		return 0, fmt.Errorf("key %s not found in any authorized_keys file: list keys with `kurogane ssh keys list`",
-			fingerprint)
+		// one inventory row covers every authorized_keys file for this user
+		if n > before || user != "" {
+			if err := m.d.DB.DeleteKey(ctx, m.d.ServerID, u.Name, fingerprint); err != nil {
+				return n, err
+			}
+		}
 	}
 	return n, nil
 }
@@ -433,8 +457,8 @@ func (m *Manager) expire(ctx context.Context) {
 		if k.ExpiresAt.IsZero() || k.ExpiresAt.After(m.now()) {
 			continue
 		}
-		if _, err := m.RemoveKey(actx, k.Fingerprint, k.User); err != nil {
-			_ = m.d.DB.DeleteKey(ctx, k.ServerID, k.User, k.Fingerprint)
+		if _, err := m.removeKey(actx, k.Fingerprint, k.User); err != nil {
+			slog.Error("expired ssh key removal failed, will retry", "user", k.User, "fingerprint", k.Fingerprint, "err", err)
 		}
 	}
 }

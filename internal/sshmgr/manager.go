@@ -35,7 +35,7 @@ type Manager struct {
 	now func() time.Time
 
 	applyMu sync.Mutex // one sshd change at a time
-	confirm chan string
+	timer   *time.Timer
 
 	bfMu     sync.Mutex
 	failures map[string][]time.Time
@@ -58,7 +58,7 @@ func New(d Deps) *Manager {
 	if d.Cfg.SSH.ConfigPath == "" {
 		d.Cfg.SSH.ConfigPath = "/etc/ssh/sshd_config"
 	}
-	m := &Manager{d: d, now: time.Now, confirm: make(chan string, 1), failures: map[string][]time.Time{},
+	m := &Manager{d: d, now: time.Now, failures: map[string][]time.Time{},
 		alerted: map[string]time.Time{}}
 	if d.Firewall != nil {
 		allow := append(append([]string{}, d.Cfg.SSH.Bruteforce.Allowlist...), d.Cfg.Alerts.AutoBan.Allowlist...)
@@ -88,6 +88,7 @@ func (m *Manager) Run(ctx context.Context) {
 		case <-tail.C:
 			m.tail(ctx)
 		case <-sweep.C:
+			m.resume(ctx)
 			m.expire(ctx)
 		}
 	}
