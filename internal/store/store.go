@@ -20,6 +20,7 @@ import (
 var (
 	bRaw    = []byte("raw")
 	bRollup = []byte("rollup")
+	bDaily  = []byte("daily")
 	bSeries = []byte("series")
 )
 
@@ -55,11 +56,19 @@ func Open(path string) (*Store, error) {
 				return err
 			}
 		}
-		return tx.Bucket(bSeries).ForEach(func(k, v []byte) error {
+		err := tx.Bucket(bSeries).ForEach(func(k, v []byte) error {
 			id := binary.BigEndian.Uint64(v)
 			s.ids[string(k)], s.keys[id] = id, string(k)
 			return nil
 		})
+		if err != nil || tx.Bucket(bDaily) != nil {
+			return err
+		}
+		if _, err := tx.CreateBucket(bDaily); err != nil {
+			return err
+		}
+		today := time.Now().UTC().Truncate(24 * time.Hour)
+		return s.rebuildDays(tx, today.AddDate(0, 0, 1-SummaryDays), today.AddDate(0, 0, 1))
 	})
 	if err != nil {
 		db.Close()
@@ -73,8 +82,7 @@ func (s *Store) Close() error {
 	defer s.mu.Unlock()
 	s.rw.Lock()
 	defer s.rw.Unlock()
-	_ = s.flushRollup(0)
-	return s.db.Close()
+	return errors.Join(s.flushRollup(0), s.db.Close())
 }
 
 // DB exposes bbolt for tests and backups.
@@ -158,9 +166,19 @@ func (s *Store) flushRollup(next int64) error {
 		buf = binary.BigEndian.AppendUint64(buf, math.Float64bits(a.sum/float64(a.n)))
 		buf = binary.BigEndian.AppendUint64(buf, math.Float64bits(a.max))
 	}
-	m := s.minute
+	k := tsKey(s.minute * 1000)
+	err := s.db.Update(func(tx *bolt.Tx) error {
+		b := tx.Bucket(bRollup)
+		if err := s.updateDaily(tx, k, b.Get(k), buf); err != nil {
+			return err
+		}
+		return b.Put(k, buf)
+	})
+	if err != nil {
+		return err
+	}
 	s.acc, s.minute = map[uint64]*agg{}, next
-	return s.db.Update(func(tx *bolt.Tx) error { return tx.Bucket(bRollup).Put(tsKey(m*1000), buf) })
+	return nil
 }
 
 // Point is [unix ms, avg, max].
@@ -191,6 +209,28 @@ func match(metric string, names []string) bool {
 		}
 	}
 	return false
+}
+
+func readSamples(v []byte, raw bool, visit func(uint64, float64, float64)) {
+	n, off := binary.Uvarint(v)
+	for i := uint64(0); i < n && off < len(v); i++ {
+		id, l := binary.Uvarint(v[off:])
+		off += l
+		if l <= 0 || off+8 > len(v) {
+			return
+		}
+		val := math.Float64frombits(binary.BigEndian.Uint64(v[off:]))
+		off += 8
+		mx := val
+		if !raw {
+			if off+8 > len(v) {
+				return
+			}
+			mx = math.Float64frombits(binary.BigEndian.Uint64(v[off:]))
+			off += 8
+		}
+		visit(id, val, mx)
+	}
 }
 
 // Query reads raw data when the window is within the raw retention and step < 1m, else rollups.
@@ -231,22 +271,9 @@ func (s *Store) Query(q Query, rawRetention time.Duration) ([]Series, error) {
 		for k, v := c.Seek(tsKey(q.From.UnixMilli())); k != nil && int64(binary.BigEndian.Uint64(k)) <= end; k, v = c.Next() {
 			ts := int64(binary.BigEndian.Uint64(k))
 			slot := ts / step * step
-			n, off := binary.Uvarint(v)
-			for i := uint64(0); i < n && off < len(v); i++ {
-				id, l := binary.Uvarint(v[off:])
-				off += l
-				if off+8 > len(v) {
-					break
-				}
-				val := math.Float64frombits(binary.BigEndian.Uint64(v[off:]))
-				off += 8
-				mx := val
-				if !useRaw {
-					mx = math.Float64frombits(binary.BigEndian.Uint64(v[off:]))
-					off += 8
-				}
+			readSamples(v, useRaw, func(id uint64, val, mx float64) {
 				if _, ok := keys[id]; !ok {
-					continue
+					return
 				}
 				m := data[id]
 				if m == nil {
@@ -261,7 +288,7 @@ func (s *Store) Query(q Query, rawRetention time.Duration) ([]Series, error) {
 				a.sum += val
 				a.n++
 				a.max = math.Max(a.max, mx)
-			}
+			})
 		}
 		return nil
 	})
@@ -296,20 +323,34 @@ func autoStep(d time.Duration) time.Duration {
 
 // Prune deletes raw samples older than raw and rollups older than rollup.
 func (s *Store) Prune(raw, rollup time.Duration) error {
+	return s.prune(raw, rollup, false)
+}
+
+func (s *Store) prune(raw, rollup time.Duration, manual bool) error {
 	s.rw.RLock()
 	defer s.rw.RUnlock()
+	now := time.Now()
+	daily := SummaryDays * 24 * time.Hour
+	if manual {
+		daily = min(daily, rollup)
+	}
 	return s.db.Update(func(tx *bolt.Tx) error {
 		for _, p := range []struct {
 			b   []byte
 			ret time.Duration
-		}{{bRaw, raw}, {bRollup, rollup}} {
-			cut := tsKey(time.Now().Add(-p.ret).UnixMilli())
+		}{{bRaw, raw}, {bRollup, rollup}, {bDaily, daily}} {
+			cut := tsKey(now.Add(-p.ret).UnixMilli())
 			c := tx.Bucket(p.b).Cursor()
-			for k, _ := c.First(); k != nil && string(k) < string(cut); k, _ = c.Next() {
+			for k, _ := c.First(); k != nil && string(k) < string(cut); k, _ = c.First() {
 				if err := c.Delete(); err != nil {
 					return err
 				}
 			}
+		}
+		if manual && daily > 0 && daily == rollup {
+			// restore the retained part of the day that straddles the cutoff
+			cut := now.Add(-daily)
+			return s.rebuildDays(tx, cut, cut.Truncate(24*time.Hour).Add(24*time.Hour))
 		}
 		return nil
 	})
@@ -408,12 +449,12 @@ func (s *Store) Size() int64 {
 
 // ClearHistory deletes raw samples and rollups older than d (0 = all, including the open minute).
 func (s *Store) ClearHistory(d time.Duration) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	if d <= 0 {
-		s.mu.Lock()
 		s.acc, s.minute = map[uint64]*agg{}, 0
-		s.mu.Unlock()
 	}
-	return s.Prune(d, d)
+	return s.prune(d, d, true)
 }
 
 // Compact rewrites the file without free pages; bbolt never shrinks its file on delete.

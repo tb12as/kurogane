@@ -13,6 +13,16 @@ paths:
     delete:
       summary: Remove a server; its client certificate is rejected from then on (admin)
       responses: {"200": {description: removed}}
+  /servers/{id}/metrics/summary:
+    get:
+      summary: Per-server usage averages from VictoriaMetrics
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string}}
+        - {name: days, in: query, schema: {type: integer, minimum: 1, maximum: 30, default: 7}, description: UTC calendar days including today}
+      responses:
+        "200": {description: Available averages, content: {application/json: {schema: {type: array, items: {$ref: "#/components/schemas/MetricAverage"}}}}}
+        "400": {description: Invalid day count, content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "502": {description: VictoriaMetrics unreachable, content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
   /servers/{id}/metrics/history:
     get:
       summary: Fleet time series from VictoriaMetrics, same shape as /metrics/history

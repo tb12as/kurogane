@@ -91,3 +91,30 @@ func TestMetricsHandlers(t *testing.T) {
 		}
 	}
 }
+
+func TestMetricsSummary(t *testing.T) {
+	s := &Server{}
+	r := httptest.NewRequest("GET", "/metrics/summary", nil)
+	if _, err := s.metricsSummary(r); err == nil || err.(*HTTPError).Code != 503 {
+		t.Fatalf("missing store: %v", err)
+	}
+	st, err := store.Open(filepath.Join(t.TempDir(), "agent.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	s.Store = st
+	for _, days := range []string{"-1", "0", "31", "7d"} {
+		r := httptest.NewRequest("GET", "/metrics/summary?days="+days, nil)
+		if _, err := s.metricsSummary(r); err == nil || err.(*HTTPError).Code != 400 {
+			t.Errorf("days=%s: %v", days, err)
+		}
+	}
+	from, to, err := SummaryWindow(r)
+	if err != nil || !from.Equal(to.Truncate(24*time.Hour).AddDate(0, 0, -6)) {
+		t.Errorf("default range: %v to %v, %v", from, to, err)
+	}
+	if rows, err := s.metricsSummary(r); err != nil || rows.([]store.Average) == nil {
+		t.Errorf("empty store: %+v, %v", rows, err)
+	}
+}

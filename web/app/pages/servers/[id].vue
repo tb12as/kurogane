@@ -205,8 +205,14 @@ async function kill(pid: number) {
         {{ remote.os }} · {{ remote.kernel }} · agent {{ remote.agent_version }} · last seen {{ ago(remote.last_seen) }}
       </p>
     </div>
+  </div>
+
+  <UsageSummary :id="id" />
+
+  <div class="flex flex-wrap items-center justify-between gap-3">
+    <h2 class="text-lg font-semibold">Metric history</h2>
     <Tabs v-model="range">
-      <TabsList aria-label="Time range">
+      <TabsList aria-label="Chart time range">
         <TabsTrigger v-for="(_, r) in ranges" :key="r" :value="r">{{ r }}</TabsTrigger>
       </TabsList>
     </Tabs>

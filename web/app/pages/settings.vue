@@ -310,7 +310,7 @@ async function uninstall() {
             </Table>
             <div v-if="admin && !useFleet().value" class="flex flex-wrap items-end gap-2">
               <div class="space-y-1">
-                <Label for="st-cut">Delete graph history</Label>
+                <Label for="st-cut">Delete metric history</Label>
                 <FormSelect id="st-cut" v-model="olderThan" :options="CUTOFFS" />
               </div>
               <ConfirmButton
@@ -318,7 +318,7 @@ async function uninstall() {
                 confirm="Delete"
                 variant="destructive"
                 size="default"
-                description="Graphs lose this range permanently. The store file is then compacted to free disk space."
+                description="Graphs and daily summaries lose this range permanently. The store file is then compacted to free disk space."
                 :action="clearHistory"
               >
                 Delete and compact

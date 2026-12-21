@@ -13,6 +13,12 @@ const {
 } = useAsyncData('fleet.overview', async () =>
   fleet.value ? list<Server>(await api.get('/fleet/overview'), 'servers') : [],
 )
+const serverOptions = computed(() => (servers.value ?? []).map(s => ({ value: s.id, label: s.name })))
+const selectedServer = ref<string>()
+const summaryId = computed(() => {
+  if (!fleet.value) return 'local'
+  return selectedServer.value || serverOptions.value[0]?.value
+})
 
 // seed the cards before the first SSE frame
 onMounted(async () => {
@@ -153,6 +159,15 @@ const hard = computed(() => status.value?.hardening)
       :sub="`syn_recv ${num(m('net.tcp.syn_recv'))} · new ${num(m('net.new_conns_ps'), 1)}/s`"
     />
   </section>
+
+  <UsageSummary v-if="summaryId" :id="summaryId">
+    <div v-if="fleet" class="min-w-0 w-48">
+      <FormSelect
+        :model-value="summaryId" :options="serverOptions" label="Server for usage averages"
+        @update:model-value="selectedServer = $event"
+      />
+    </div>
+  </UsageSummary>
 
   <Card v-if="fleet">
     <CardHeader><CardTitle>Servers</CardTitle></CardHeader>

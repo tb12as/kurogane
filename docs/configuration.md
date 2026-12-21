@@ -68,11 +68,16 @@ Metric collection on the agent.
 |-----|------|---------|-------------|
 | `collector.interval` | duration | `10s` | Sampling interval. Allowed range: `1s` to `60s`. |
 | `collector.retention_raw` | duration | `24h` | How long raw samples are kept. |
-| `collector.retention_rollup` | duration | `7d` | How long downsampled (rollup) samples are kept. |
+| `collector.retention_rollup` | duration | `7d` | How long one-minute rollups are kept for charts. |
 | `collector.watch_services` | list | `[]` | systemd units to monitor (`service_down` alert). nginx and Apache units are added automatically when `web.enabled` is true. |
 | `collector.conn_allowlist` | list | `[]` | Remote addresses that the connection attack detection ignores, such as a database, a cache or an internal service. Entries are IP addresses, CIDRs or hostnames; hostnames are resolved again every 5 minutes because managed-service addresses change, and a failed lookup keeps the last addresses. Listed addresses are left out of `net.conns_per_ip_max`, `net.conns_per_subnet_max`, the top source lists, the `ddos`, `conn_surge` and `conn_flood` alerts and auto-ban. The global `net.tcp.*` counts still include them. Changes need an agent restart. |
 | `collector.nginx_log` | path | empty | nginx access log to tail for the HTTP 4xx/5xx rate, the top HTTP client IPs and the top client -> request pairs (method and path, without the query string) shown in the `ddos`, `conn_surge` and `conn_flood` alerts, `krgn top` and the server page. It also feeds the `http_ip_path_burst` and `http_path_burst` alerts. Empty disables it. See [Behind Cloudflare](#behind-cloudflare). |
 | `collector.prometheus` | bool | `false` | Exposes `GET /metrics` in Prometheus format (metric prefix `kurogane_`). Requires a token with the `read` scope. |
+
+Agents retain daily sums and minute counts for CPU usage, memory usage, Redis memory and Redis hit ratio
+for 30 UTC calendar days. This retention period is independent of chart history. On upgrade, the agent
+builds daily totals from the remaining one-minute rollups. Clearing metric history also clears the
+corresponding daily totals. Fleet summaries use the history available in VictoriaMetrics.
 
 ### `collector.certs`
 

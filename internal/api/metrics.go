@@ -17,6 +17,7 @@ func init() {
 	Register(func(s *Server) {
 		s.Route("GET /metrics/current", auth.ScopeRead, s.metricsCurrent)
 		s.Route("GET /metrics/history", auth.ScopeRead, s.metricsHistory)
+		s.Route("GET /metrics/summary", auth.ScopeRead, s.metricsSummary)
 		if s.Cfg != nil && s.Cfg.Collector.Prometheus {
 			s.Raw("GET /metrics", auth.ScopeRead, s.prometheus)
 		}
@@ -36,6 +37,30 @@ func (s *Server) latest() (*collector.Snapshot, error) {
 }
 
 func (s *Server) metricsCurrent(*http.Request) (any, error) { return s.latest() }
+
+func SummaryWindow(r *http.Request) (time.Time, time.Time, error) {
+	days := 7
+	if v := r.URL.Query().Get("days"); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 1 || n > store.SummaryDays {
+			return time.Time{}, time.Time{}, Errf(http.StatusBadRequest, "days must be between 1 and %d", store.SummaryDays)
+		}
+		days = n
+	}
+	now := time.Now().UTC()
+	return now.Truncate(24*time.Hour).AddDate(0, 0, 1-days), now, nil
+}
+
+func (s *Server) metricsSummary(r *http.Request) (any, error) {
+	if s.Store == nil {
+		return nil, Errf(http.StatusServiceUnavailable, "no local metrics store on this server: query an agent instead")
+	}
+	from, to, err := SummaryWindow(r)
+	if err != nil {
+		return nil, err
+	}
+	return s.Store.Summary(from, to)
+}
 
 // HistoryResponse is the body of GET /metrics/history.
 type HistoryResponse struct {

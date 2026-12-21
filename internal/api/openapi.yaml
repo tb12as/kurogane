@@ -805,6 +805,29 @@ components:
                         type: string
                     type: array
             type: object
+        MetricAverage:
+            properties:
+                average:
+                    description: Mean of recorded minute averages in percent or bytes
+                    type: number
+                instance:
+                    description: Redis instance name
+                    type: string
+                metric:
+                    enum:
+                        - cpu.total_pct
+                        - mem.used_pct
+                        - redis.memory_used_bytes
+                        - redis.hit_ratio
+                    type: string
+                minutes:
+                    description: Number of minutes with measurements for this series
+                    type: integer
+            required:
+                - metric
+                - average
+                - minutes
+            type: object
         MetricDef:
             properties:
                 computed:
@@ -2996,6 +3019,39 @@ paths:
                                 $ref: '#/components/schemas/Error'
                     description: no local metrics store
             summary: Time series for metrics matching names (exact name or dotted prefix)
+    /metrics/summary:
+        get:
+            parameters:
+                - description: UTC calendar days including today
+                  in: query
+                  name: days
+                  schema:
+                    default: 7
+                    maximum: 30
+                    minimum: 1
+                    type: integer
+            responses:
+                "200":
+                    content:
+                        application/json:
+                            schema:
+                                items:
+                                    $ref: '#/components/schemas/MetricAverage'
+                                type: array
+                    description: Available averages
+                "400":
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/Error'
+                    description: Invalid day count
+                "503":
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/Error'
+                    description: No local metrics store
+            summary: Average CPU, memory, Redis memory and Redis hit ratio over recorded minutes
     /servers:
         get:
             responses:
@@ -3078,6 +3134,44 @@ paths:
                                 $ref: '#/components/schemas/Error'
                     description: VictoriaMetrics unreachable
             summary: Fleet time series from VictoriaMetrics, same shape as /metrics/history
+    /servers/{id}/metrics/summary:
+        get:
+            parameters:
+                - in: path
+                  name: id
+                  required: true
+                  schema:
+                    type: string
+                - description: UTC calendar days including today
+                  in: query
+                  name: days
+                  schema:
+                    default: 7
+                    maximum: 30
+                    minimum: 1
+                    type: integer
+            responses:
+                "200":
+                    content:
+                        application/json:
+                            schema:
+                                items:
+                                    $ref: '#/components/schemas/MetricAverage'
+                                type: array
+                    description: Available averages
+                "400":
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/Error'
+                    description: Invalid day count
+                "502":
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/Error'
+                    description: VictoriaMetrics unreachable
+            summary: Per-server usage averages from VictoriaMetrics
     /sites:
         get:
             responses:

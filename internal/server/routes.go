@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"math"
 	"net/http"
 	"regexp"
 	"strconv"
@@ -25,6 +27,7 @@ func (c *Central) routes(s *api.Server) {
 	})
 	s.Route("DELETE /servers/{id}", auth.ScopeAdmin, c.deleteServer)
 	s.Route("GET /servers/{id}/metrics/history", auth.ScopeRead, c.history)
+	s.Route("GET /servers/{id}/metrics/summary", auth.ScopeRead, c.metricsSummary)
 	s.Route("GET /fleet/overview", auth.ScopeRead, c.overview)
 	s.Route("GET /fleet/sites", auth.ScopeRead, c.fleetSites)
 	s.Route("POST /fleet/sites/apply", auth.ScopeWeb, c.fleetSiteApply)
@@ -214,6 +217,58 @@ func (c *Central) history(r *http.Request) (any, error) {
 		out = append(out, x)
 	}
 	return api.HistoryResponse{From: from, To: to, Step: step.String(), Series: out}, nil
+}
+
+func (c *Central) metricsSummary(r *http.Request) (any, error) {
+	srv, err := c.server(r, r.PathValue("id"))
+	if err != nil {
+		return nil, err
+	}
+	from, to, err := api.SummaryWindow(r)
+	if err != nil {
+		return nil, err
+	}
+	to = to.Truncate(time.Minute)
+	if !to.After(from) {
+		return []store.Average{}, nil
+	}
+	var names []string
+	for _, name := range store.SummaryMetrics {
+		names = append(names, regexp.QuoteMeta(name))
+	}
+	// match the agent's weighting of one observation per recorded minute
+	query := fmt.Sprintf(`aggr_over_time(("avg_over_time","count_over_time"), (avg_over_time({__name__=~%q,server=%q}[1m]) keep_metric_names)[%dm:1m]) keep_metric_names`,
+		strings.Join(names, "|"), srv.Name, int(to.Sub(from)/time.Minute))
+	res, err := c.VM.QueryRange(r.Context(), query, to, to, time.Minute)
+	if err != nil {
+		return nil, api.Errf(http.StatusBadGateway, "%s", err.Error())
+	}
+	type series struct{ metric, instance string }
+	means := map[series]float64{}
+	counts := map[series]int{}
+	for _, row := range res {
+		if len(row.Points) == 0 {
+			continue
+		}
+		key := series{row.Labels["__name__"], row.Labels["instance"]}
+		v := row.Points[0][1]
+		if math.IsNaN(v) || math.IsInf(v, 0) {
+			continue
+		}
+		switch row.Labels["rollup"] {
+		case "avg_over_time":
+			means[key] = v
+		case "count_over_time":
+			counts[key] = int(v)
+		}
+	}
+	out := make([]store.Average, 0, len(means))
+	for key, avg := range means {
+		if counts[key] > 0 {
+			out = append(out, store.Average{Metric: key.metric, Instance: key.instance, Average: avg, Minutes: counts[key]})
+		}
+	}
+	return out, nil
 }
 
 type overviewRow struct {
