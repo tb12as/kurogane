@@ -90,6 +90,11 @@ Settings → Appearance sets the layout density (Default, Comfortable or Compact
 server's page, each chart can be widened to the full width. Alert rules are built from dropdowns (metric, filter,
 comparison, threshold), and Alerts → Rules → Metrics reference explains every metric.
 
+The **Usage averages** panel on each server page covers 7, 14, or 30 UTC calendar days including today.
+It shows CPU and memory utilization, plus memory use and hit ratio for each Redis instance. Each recorded
+minute has equal weight. The hit ratio averages interval percentages and excludes intervals without lookups.
+The minute count under each value shows how much history contributed to it.
+
 Settings → Storage shows the disk usage of `data_dir` and of each agent store bucket, and deletes metric history
 older than a chosen cutoff. The store file is compacted afterwards, so the freed space returns to the filesystem.
 Settings → About offers the same uninstall as the CLI; it runs as a transient systemd unit three seconds after the

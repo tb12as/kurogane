@@ -28,14 +28,46 @@ import (
 	"github.com/tb12as/kurogane/internal/collector"
 	"github.com/tb12as/kurogane/internal/config"
 	"github.com/tb12as/kurogane/internal/db"
+	"github.com/tb12as/kurogane/internal/metricsdb"
 	"github.com/tb12as/kurogane/internal/notify"
 	"github.com/tb12as/kurogane/internal/pb"
 	"github.com/tb12as/kurogane/internal/secret"
 	"github.com/tb12as/kurogane/internal/sites"
+	"github.com/tb12as/kurogane/internal/store"
 	"github.com/tb12as/kurogane/internal/webconf"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials"
 )
+
+func TestFleetMetricsSummary(t *testing.T) {
+	e := setup(t)
+	if err := e.c.DB.UpsertServer(t.Context(), db.Server{ID: "s1", Name: "web-01", Status: "online"}); err != nil {
+		t.Fatal(err)
+	}
+	vm := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		if !strings.Contains(q.Get("query"), `server="web-01"`) || !strings.Contains(q.Get("query"), "count_over_time") ||
+			q.Get("start") != q.Get("end") {
+			t.Errorf("unexpected query: %v", q)
+		}
+		io.WriteString(w, `{"status":"success","data":{"result":[
+			{"metric":{"__name__":"redis.hit_ratio","instance":"cache","rollup":"count_over_time"},"values":[[10,"4"]]},
+			{"metric":{"__name__":"redis.hit_ratio","instance":"cache","rollup":"avg_over_time"},"values":[[10,"0"]]}
+		]}}`)
+	}))
+	defer vm.Close()
+	e.c.VM = metricsdb.New(vm.URL)
+	r := httptest.NewRequest("GET", "/servers/s1/metrics/summary?days=30", nil)
+	r.SetPathValue("id", "s1")
+	v, err := e.c.metricsSummary(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows := v.([]store.Average)
+	if len(rows) != 1 || rows[0] != (store.Average{Metric: "redis.hit_ratio", Instance: "cache", Minutes: 4}) {
+		t.Fatalf("unexpected summary: %+v", rows)
+	}
+}
 
 type fakeVM struct {
 	mu   sync.Mutex

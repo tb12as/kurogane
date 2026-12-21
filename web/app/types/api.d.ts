@@ -2353,6 +2353,63 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/metrics/summary": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Average CPU, memory, Redis memory and Redis hit ratio over recorded minutes */
+        get: {
+            parameters: {
+                query?: {
+                    /** @description UTC calendar days including today */
+                    days?: number;
+                };
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Available averages */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["MetricAverage"][];
+                    };
+                };
+                /** @description Invalid day count */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
+                    };
+                };
+                /** @description No local metrics store */
+                503: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
+                    };
+                };
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/servers": {
         parameters: {
             query?: never;
@@ -2496,6 +2553,65 @@ export interface paths {
                     };
                     content: {
                         "application/json": components["schemas"]["MetricHistory"];
+                    };
+                };
+                /** @description VictoriaMetrics unreachable */
+                502: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
+                    };
+                };
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/servers/{id}/metrics/summary": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Per-server usage averages from VictoriaMetrics */
+        get: {
+            parameters: {
+                query?: {
+                    /** @description UTC calendar days including today */
+                    days?: number;
+                };
+                header?: never;
+                path: {
+                    id: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Available averages */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["MetricAverage"][];
+                    };
+                };
+                /** @description Invalid day count */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
                     };
                 };
                 /** @description VictoriaMetrics unreachable */
@@ -4333,6 +4449,16 @@ export interface components {
             oidc?: boolean;
             role?: string;
             scopes?: string[];
+        };
+        MetricAverage: {
+            /** @description Mean of recorded minute averages in percent or bytes */
+            average: number;
+            /** @description Redis instance name */
+            instance?: string;
+            /** @enum {string} */
+            metric: "cpu.total_pct" | "mem.used_pct" | "redis.memory_used_bytes" | "redis.hit_ratio";
+            /** @description Number of minutes with measurements for this series */
+            minutes: number;
         };
         MetricDef: {
             /** @description derived by the alert engine; no history */
