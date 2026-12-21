@@ -42,11 +42,14 @@ const fields = computed(() => {
         <CardTitle>Usage averages</CardTitle>
         <CardDescription>Last {{ days }} days including today (UTC). Only recorded minutes count.</CardDescription>
       </div>
-      <Tabs v-model="days">
-        <TabsList aria-label="Usage summary period">
-          <TabsTrigger v-for="n in [7, 14, 30]" :key="n" :value="n">{{ n }}d</TabsTrigger>
-        </TabsList>
-      </Tabs>
+      <div class="flex min-w-0 flex-wrap items-center gap-2">
+        <slot />
+        <Tabs v-model="days">
+          <TabsList aria-label="Usage summary period">
+            <TabsTrigger v-for="n in [7, 14, 30]" :key="n" :value="n">{{ n }}d</TabsTrigger>
+          </TabsList>
+        </Tabs>
+      </div>
     </CardHeader>
     <CardContent>
       <LoadState
