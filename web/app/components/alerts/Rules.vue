@@ -143,6 +143,7 @@ function liveSummary(m: MetricDef) {
             <TableRow v-for="r in data" :key="r.id">
               <TableCell class="align-top">
                 <div class="font-medium">{{ r.name || r.id }}</div>
+                <a v-if="r.runbook" :href="r.runbook" target="_blank" rel="noopener noreferrer" class="underline">Open runbook</a>
                 <div class="font-mono text-xs text-muted-foreground">
                   {{ r.id }}
                   <span v-if="r.builtin">· built-in</span>

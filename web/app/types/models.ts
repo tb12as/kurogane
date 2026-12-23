@@ -128,6 +128,7 @@ export interface Series {
 }
 
 export interface Server {
+  tags_managed?: boolean
   id: string
   name: string
   tags: string[]
@@ -195,6 +196,7 @@ export interface RuleCondition {
   value: number
 }
 export interface AlertRule {
+  runbook?: string
   id: string
   name: string
   expr: string
@@ -237,6 +239,7 @@ export interface AlertEvent {
   noise: boolean
 }
 export interface Silence {
+  series_id?: string
   id: string
   matcher: { server?: string; rule?: string; tag?: string }
   starts_at: string
@@ -303,6 +306,7 @@ export interface Preview {
   [k: string]: unknown
 }
 export interface Line {
+  comparison?: boolean
   name: string
   data: [number, number][]
 }

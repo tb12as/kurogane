@@ -47,6 +47,21 @@ type Manifest struct {
 
 func init() {
 	api.Register(func(s *api.Server) {
+		s.Route("GET /backup/health", auth.ScopeRead, func(r *http.Request) (any, error) {
+			serverID := "local"
+			if s.Central {
+				serverID = "central"
+			}
+			failures, err := s.DB.ListAudit(r.Context(), db.AuditFilter{ServerID: serverID, Action: "backup.failed", Limit: 1})
+			if err != nil {
+				return nil, err
+			}
+			var failed time.Time
+			if len(failures) > 0 {
+				failed = failures[0].TS
+			}
+			return health(s.Cfg, failed)
+		})
 		s.Route("POST /backup", auth.ScopeAdmin, func(r *http.Request) (any, error) {
 			var q struct {
 				Dest string `json:"dest"`
@@ -63,6 +78,9 @@ func init() {
 			}
 			dir, m, err := Run(r.Context(), o)
 			if err != nil {
+				if q.Dest == "" || q.Dest == DefaultDest(s.Cfg) {
+					s.Audit.Record(r.Context(), "backup.failed", "", nil, nil)
+				}
 				return nil, err
 			}
 			s.Audit.Record(r.Context(), "backup.create", dir, nil, m)
@@ -143,18 +161,63 @@ func Run(ctx context.Context, o Options) (string, Manifest, error) {
 	return final, m, nil
 }
 
-func isBackup(dir string) bool {
+type backupHealth struct {
+	State       string    `json:"state"`
+	LastSuccess time.Time `json:"last_success,omitzero"`
+}
+
+func health(cfg *config.Config, failed time.Time) (*backupHealth, error) {
+	dest := DefaultDest(cfg)
+	entries, err := os.ReadDir(dest)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, api.Errf(500, "cannot read backup directory")
+	}
+	out := &backupHealth{State: "missing"}
+	for i := len(entries) - 1; i >= 0; i-- {
+		entry := entries[i]
+		if !entry.IsDir() {
+			continue
+		}
+		if _, err := time.Parse(backupLayout, entry.Name()); err != nil {
+			continue
+		}
+		var m Manifest
+		valid := checkManifest(filepath.Join(dest, entry.Name()), &m)
+		if m.Server != "" && m.Server != cfg.ServerName {
+			continue
+		}
+		if !valid || m.CreatedAt.After(time.Now()) {
+			out.State = "incomplete"
+			continue
+		}
+		out.LastSuccess = m.CreatedAt
+		if out.State == "missing" {
+			out.State = "ok"
+			if time.Since(out.LastSuccess) > 36*time.Hour {
+				out.State = "stale"
+			}
+		}
+		break
+	}
+	if failed.After(out.LastSuccess) {
+		out.State = "failed"
+	}
+	return out, nil
+}
+
+func isBackup(dir string) bool { return checkManifest(dir, &Manifest{}) }
+
+func checkManifest(dir string, m *Manifest) bool {
 	name := filepath.Base(dir)
 	if _, err := time.Parse(backupLayout, name); err != nil {
 		return false
 	}
 	path := filepath.Join(dir, "manifest.json")
-	if fi, err := os.Lstat(path); err != nil || !fi.Mode().IsRegular() {
+	if fi, err := os.Lstat(path); err != nil || !fi.Mode().IsRegular() || fi.Size() > 64<<10 {
 		return false
 	}
 	b, err := os.ReadFile(path)
-	var m Manifest
-	if err != nil || json.Unmarshal(b, &m) != nil || m.CreatedAt.IsZero() || m.CreatedAt.UTC().Format(backupLayout) != name {
+	if err != nil || json.Unmarshal(b, m) != nil || m.CreatedAt.IsZero() || m.CreatedAt.UTC().Format(backupLayout) != name {
 		return false
 	}
 	for file, sum := range m.Files {

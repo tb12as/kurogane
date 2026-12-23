@@ -29,6 +29,8 @@ func init() {
 		s.Raw("GET /api/v1/auth/oidc/callback", "", s.oidcCallback)
 		s.Raw("GET /api/v1/stream", auth.ScopeRead, s.Hub.serve)
 
+		s.Raw("GET /status", "", s.publicStatus)
+		s.Route("GET /containers", auth.ScopeRead, s.containers)
 		s.Route("GET /status", auth.ScopeRead, s.status)
 		s.Route("GET /audit", auth.ScopeRead, s.listAudit)
 
@@ -136,9 +138,11 @@ func (s *Server) oidcCallback(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) status(r *http.Request) (any, error) {
 	ctx := r.Context()
-	out := map[string]any{"server_name": s.Cfg.ServerName, "version": s.Version, "time": time.Now()}
+	out := map[string]any{"docker_enabled": !s.Central && s.Cfg.Collector.DockerSocket != "", "server_name": s.Cfg.ServerName, "version": s.Version, "time": time.Now()}
 	if s.Metrics != nil {
 		if snap := s.Metrics.Latest(); snap != nil {
+			out["collected_at"] = snap.TS
+			out["failed_collectors"] = snap.FailedCollectors
 			m := map[string]float64{}
 			for _, k := range []string{"cpu.total_pct", "mem.available_pct", "mem.used_pct", "swap.used_pct", "load.1",
 				"net.tcp.established", "proc.total"} {

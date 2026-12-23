@@ -666,6 +666,7 @@ export interface paths {
                         ends_at?: string;
                         for?: string;
                         reason?: string;
+                        replace_series?: string;
                         rule?: string;
                         server?: string;
                         /** Format: date-time */
@@ -706,6 +707,42 @@ export interface paths {
         put?: never;
         post?: never;
         /** Delete a silence (admin) */
+        delete: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    id: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description ok */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/alerts/silences/series/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Cancel active and future windows in a series (admin) */
         delete: {
             parameters: {
                 query?: never;
@@ -1020,6 +1057,47 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/backup/health": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Check the most recent backup in the configured directory */
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description ok */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            /** Format: date-time */
+                            last_success?: string;
+                            /** @enum {string} */
+                            state?: "ok" | "missing" | "failed" | "stale" | "incomplete";
+                        };
+                    };
+                };
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/certs": {
         parameters: {
             query?: never;
@@ -1107,6 +1185,54 @@ export interface paths {
                 };
             };
         };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/containers": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Docker containers on this agent when enabled */
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description ok */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            image?: string;
+                            name?: string;
+                            state?: string;
+                            status?: string;
+                        }[];
+                    };
+                };
+                /** @description Docker monitoring disabled */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -1733,6 +1859,49 @@ export interface paths {
                 };
                 /** @description not toggleable or already in that state */
                 409: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/fleet/tags": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Update server tags or resume agent updates (admin) */
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": {
+                        ids: string[];
+                        /** @enum {string} */
+                        mode: "add" | "remove" | "agent";
+                        tags?: string[];
+                    };
+                };
+            };
+            responses: {
+                /** @description ok */
+                200: {
                     headers: {
                         [name: string]: unknown;
                     };
@@ -4105,6 +4274,7 @@ export interface components {
             for?: number;
             id?: string;
             name?: string;
+            runbook?: string;
             severity?: string;
             /** @description expr in words, e.g. CPU usage, all cores above 90 % (read-only) */
             summary?: string;
@@ -4118,6 +4288,7 @@ export interface components {
             for?: string;
             id?: string;
             name?: string;
+            runbook?: string;
             /** @enum {string} */
             severity?: "info" | "warning" | "critical";
             tags?: string[];
@@ -4337,6 +4508,7 @@ export interface components {
             /** @enum {string} */
             status?: "online" | "offline" | "unknown";
             tags?: string[];
+            tags_managed?: boolean;
         };
         FleetSites: {
             servers: {
@@ -4719,6 +4891,7 @@ export interface components {
                 tag?: string;
             };
             reason?: string;
+            series_id?: string;
             /** Format: date-time */
             starts_at?: string;
         };
@@ -4813,6 +4986,10 @@ export interface components {
         };
         Status: {
             active_alerts?: Record<string, never>[];
+            /** Format: date-time */
+            collected_at?: string;
+            docker_enabled?: boolean;
+            failed_collectors?: string[] | null;
             hardening?: {
                 grade?: string;
                 id?: string;

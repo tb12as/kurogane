@@ -23,9 +23,11 @@ const f = reactive({
   forNs: 300e9,
   severity: 'warning',
   channels: [] as string[],
+  runbook: '',
   tags: '',
   enabled: true,
 })
+const { runbook, tags, enabled } = toRefs(f)
 const editing = computed(() => !!props.rule)
 // a rule the builder cannot represent (mixed and/or, unknown metric or label) keeps its expression as is
 const complex = ref(false)
@@ -61,7 +63,7 @@ watch(open, o => {
   const r = props.rule
   complex.value = false
   Object.assign(f, { id: '', idTouched: false, name: '', join: 'and', rows: [], forNs: 300e9, severity: 'warning',
-    channels: [], tags: '', enabled: true })
+    channels: [], runbook: '', tags: '', enabled: true })
   if (!r) {
     f.rows = [defaultRow('cpu.total_pct')]
     return
@@ -72,6 +74,7 @@ watch(open, o => {
   f.forNs = typeof r.for === 'number' ? r.for : (parseDur(r.for) ?? 0) * 1e6
   f.severity = r.severity
   f.channels = [...(r.channels || [])]
+  f.runbook = r.runbook || ''
   f.tags = (r.tags || []).join(', ')
   f.enabled = r.enabled
   const rows = (r.conditions?.items || []).map(fromCondition)
@@ -190,6 +193,7 @@ async function save() {
     for: `${Math.round(f.forNs / 1e9)}s`,
     severity: f.severity,
     channels: f.channels,
+    runbook: f.runbook.trim(),
     tags: f.tags.split(',').map(s => s.trim()).filter(Boolean),
     enabled: f.enabled,
   }
@@ -413,11 +417,13 @@ function liveText(row: Row) {
         </fieldset>
         <div class="grid gap-3 sm:grid-cols-2">
           <div class="space-y-1">
+            <Label for="r-runbook">Runbook URL (optional)</Label>
+            <Input id="r-runbook" v-model="runbook" type="url" maxlength="2048" placeholder="https://docs.example.org/disk" />
             <Label for="r-tags">Tags (comma separated)</Label>
-            <Input id="r-tags" v-model="f.tags" placeholder="prod, web" />
+            <Input id="r-tags" v-model="tags" placeholder="prod, web" />
           </div>
           <label class="flex items-center gap-2 self-end pb-2 text-sm">
-            <Switch v-model="f.enabled" />
+            <Switch v-model="enabled" />
             Enabled
           </label>
         </div>

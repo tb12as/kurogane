@@ -28,6 +28,7 @@ func (c *Central) routes(s *api.Server) {
 	s.Route("DELETE /servers/{id}", auth.ScopeAdmin, c.deleteServer)
 	s.Route("GET /servers/{id}/metrics/history", auth.ScopeRead, c.history)
 	s.Route("GET /servers/{id}/metrics/summary", auth.ScopeRead, c.metricsSummary)
+	s.Route("POST /fleet/tags", auth.ScopeAdmin, c.updateTags)
 	s.Route("GET /fleet/overview", auth.ScopeRead, c.overview)
 	s.Route("GET /fleet/sites", auth.ScopeRead, c.fleetSites)
 	s.Route("POST /fleet/sites/apply", auth.ScopeWeb, c.fleetSiteApply)
@@ -297,6 +298,39 @@ func (c *Central) overview(r *http.Request) (any, error) {
 	c.mu.Unlock()
 	return out, nil
 }
+
+func (c *Central) updateTags(r *http.Request) (any, error) {
+	var q struct {
+		IDs  []string `json:"ids"`
+		Tags []string `json:"tags"`
+		Mode string   `json:"mode"`
+	}
+	if err := api.Decode(r, &q); err != nil {
+		return nil, err
+	}
+	if len(q.IDs) == 0 || len(q.IDs) > 100 || (q.Mode != "add" && q.Mode != "remove" && q.Mode != "agent") || len(q.Tags) > 20 || (len(q.Tags) == 0) != (q.Mode == "agent") {
+		return nil, api.Errf(400, "select 1 to 100 servers and 1 to 20 tags for add or remove, or no tags for agent mode")
+	}
+	seen := make(map[string]bool, len(q.IDs))
+	for _, id := range q.IDs {
+		if strings.TrimSpace(id) == "" || seen[id] {
+			return nil, api.Errf(400, "select distinct servers")
+		}
+		seen[id] = true
+	}
+	for _, tag := range q.Tags {
+		if !validTag.MatchString(tag) {
+			return nil, api.Errf(400, "use 1 to 64 letters, digits, dots, underscores or hyphens per tag")
+		}
+	}
+	if err := c.DB.UpdateTags(r.Context(), q.IDs, q.Tags, q.Mode); err != nil {
+		return nil, err
+	}
+	c.Audit.Record(r.Context(), "fleet.tags."+q.Mode, strings.Join(q.IDs, ","), nil, q.Tags)
+	return map[string]bool{"ok": true}, nil
+}
+
+var validTag = regexp.MustCompile(`^[a-zA-Z0-9_.-]{1,64}$`)
 
 func (c *Central) createPerson(r *http.Request) (any, error) {
 	var q struct {

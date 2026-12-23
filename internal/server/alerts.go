@@ -180,6 +180,9 @@ func (c *Central) route(ctx context.Context, id string, ev db.AlertEvent) {
 	}
 	a := notify.Alert{ID: ev.ID, Rule: ev.RuleID, Server: srv.Name, Severity: ev.Severity, State: ev.State,
 		Title: ev.Summary, Text: ev.Summary, StartedAt: ev.StartedAt, ResolvedAt: ev.ResolvedAt, DashboardURL: c.Cfg.DashboardURL}
+	if rule, err := c.DB.GetRule(ctx, ev.RuleID); err == nil {
+		a.Runbook = rule.Runbook
+	}
 	for _, ch := range c.channels(ctx) {
 		if !want[ch.Name] {
 			continue

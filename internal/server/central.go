@@ -113,7 +113,12 @@ func New(cfg *config.Config, version string) (*Central, error) {
 		return nil, err
 	}
 	c.API = &api.Server{Cfg: cfg, DB: c.DB, Auth: au, Audit: c.Audit, Box: c.Box, Ex: executor.Local{}, Alerts: al,
-		Hub: hub, UI: web.FS(), Version: version, Central: true}
+		Hub: hub, UI: web.FS(), Version: version, Central: true, CertDays: func(id string) (float64, bool) {
+			c.mu.Lock()
+			defer c.mu.Unlock()
+			days, ok := c.latest[id]["cert_days"]
+			return days, ok
+		}}
 	regMu.Lock()
 	byAPI[c.API] = c
 	regMu.Unlock()

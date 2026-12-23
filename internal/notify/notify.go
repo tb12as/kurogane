@@ -25,6 +25,7 @@ type Field struct {
 
 // Alert is one message to deliver.
 type Alert struct {
+	Runbook      string    `json:"runbook,omitempty"`
 	ID           string    `json:"id"`
 	Rule         string    `json:"rule"`
 	Server       string    `json:"server"`
@@ -257,6 +258,9 @@ func Text(a Alert) string {
 // links returns the action buttons: [label, url].
 func links(a Alert) [][2]string {
 	var out [][2]string
+	if a.Runbook != "" {
+		out = append(out, [2]string{"Open runbook", a.Runbook})
+	}
 	if a.DashboardURL != "" {
 		out = append(out, [2]string{"Open dashboard", a.DashboardURL})
 	}

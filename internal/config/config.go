@@ -50,13 +50,15 @@ type TLS struct {
 }
 
 type Website struct {
-	Name     string `mapstructure:"name" json:"name"`
-	URL      string `mapstructure:"url" json:"-"`
-	Status   int    `mapstructure:"status" json:"status"`
-	Contains string `mapstructure:"contains" json:"-"`
+	PublicName string `mapstructure:"public_name" json:"public_name,omitempty"`
+	Name       string `mapstructure:"name" json:"name"`
+	URL        string `mapstructure:"url" json:"-"`
+	Status     int    `mapstructure:"status" json:"status"`
+	Contains   string `mapstructure:"contains" json:"-"`
 }
 
 type Collector struct {
+	DockerSocket    string        `mapstructure:"docker_socket" json:"-"`
 	Websites        []Website     `mapstructure:"websites" json:"websites,omitempty"`
 	Interval        time.Duration `mapstructure:"interval" json:"interval"`
 	RetentionRaw    time.Duration `mapstructure:"retention_raw" json:"retention_raw"`
@@ -166,6 +168,7 @@ type Channel struct {
 }
 
 type Rule struct {
+	Runbook  string        `mapstructure:"runbook" json:"runbook,omitempty"`
 	ID       string        `mapstructure:"id" json:"id"`
 	Name     string        `mapstructure:"name" json:"name,omitempty"`
 	Expr     string        `mapstructure:"expr" json:"expr"`
@@ -340,8 +343,18 @@ func (c *Config) Validate() error {
 	if len(c.Collector.Websites) > 8 {
 		return fmt.Errorf("collector.websites: maximum 8 checks per agent")
 	}
+	if path := c.Collector.DockerSocket; path != "" && !strings.HasPrefix(path, "/") {
+		return fmt.Errorf("collector.docker_socket: use an absolute Unix socket path")
+	}
+	public := map[string]bool{}
 	sites := map[string]bool{}
 	for i, site := range c.Collector.Websites {
+		if name := site.PublicName; name != "" {
+			if strings.TrimSpace(name) != name || len(name) > 80 || public[name] {
+				return fmt.Errorf("collector.websites[%d]: choose a unique public name up to 80 bytes", i)
+			}
+			public[name] = true
+		}
 		u, err := url.ParseRequestURI(site.URL)
 		if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || strings.Contains(site.URL, "#") {
 			return fmt.Errorf("collector.websites[%d]: use an HTTP(S) URL without credentials, query or fragment", i)

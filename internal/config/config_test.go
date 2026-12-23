@@ -48,20 +48,25 @@ alerts:
 
 func TestWebsiteConfig(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "checks.yaml")
-	if err := os.WriteFile(path, []byte("collector:\n  websites:\n    - name: app\n      url: https://example.org/health\nalerts:\n  weekly_channel: ops\n"), 0600); err != nil {
+	if err := os.WriteFile(path, []byte("collector:\n  docker_socket: /run/docker-proxy.sock\n  websites:\n    - name: app\n      public_name: Shop\n      url: https://example.org/health\nalerts:\n  weekly_channel: ops\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	c, err := Load(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(c.Collector.Websites) != 1 || c.Collector.Websites[0].URL != "https://example.org/health" || c.Alerts.WeeklyChannel != "ops" {
+	if c.Collector.DockerSocket != "/run/docker-proxy.sock" || len(c.Collector.Websites) != 1 || c.Collector.Websites[0].PublicName != "Shop" || c.Collector.Websites[0].URL != "https://example.org/health" || c.Alerts.WeeklyChannel != "ops" {
 		t.Fatal("monitoring options not loaded")
 	}
 	if err := c.Validate(); err != nil {
 		t.Fatal(err)
 	}
-	for _, bad := range []Website{{Name: "app", URL: "https://example.org/"}, {Name: "x", URL: "file:///etc"}, {Name: "x", URL: "http://user@host/"}, {Name: "x", URL: "https://app/", Status: 900}} {
+	c.Collector.DockerSocket = "relative.sock"
+	if c.Validate() == nil {
+		t.Fatal("relative socket")
+	}
+	c.Collector.DockerSocket = ""
+	for _, bad := range []Website{{Name: "other", PublicName: "Shop", URL: "https://example.org/"}, {Name: "app", URL: "https://example.org/"}, {Name: "x", URL: "file:///etc"}, {Name: "x", URL: "http://user@host/"}, {Name: "x", URL: "https://app/", Status: 900}} {
 		c.Collector.Websites = append(c.Collector.Websites[:1], bad)
 		if c.Validate() == nil {
 			t.Fatalf("accepted %+v", bad)

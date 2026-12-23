@@ -77,6 +77,14 @@ Details that are not numbers live in `collector.Snapshot` (`System`, `TopCPU`, `
   `Engine.SendSummary(ctx, channel, message)` rejects PagerDuty and sends directly through a configured notifier.
   CLI: `kurogane alert summary [--from date] [--to date] [--since duration] [--csv | --send channel]`,
   with global `--json` for structured output. `kurogane alert events` also accepts `--from` and `--to`.
+- `GET /status` is an anonymous HTML page outside the API prefix. It lists only explicit website aliases.
+  `GET /api/v1/status` requires read access and reports `docker_enabled`, `collected_at` and `failed_collectors`
+  when applicable. `GET /containers` and `GET /backup/health` require read access.
+- `POST /alerts/silences` accepts `replace_series` to replace active and future windows in one transaction.
+  Use the new `series_id` for further edits or `DELETE /alerts/silences/series/{id}`. Both routes require admin.
+- `POST /fleet/tags` (central, admin) accepts `{ids, mode, tags?}`. Supply 1 to 100 distinct server IDs. For
+  `add` or `remove`, supply 1 to 20 tags of 1 to 64 ASCII letters, digits, dots, hyphens or underscores each.
+  The transaction sets `tags_managed` on each server. Mode `agent` takes no tags and clears that flag.
 - `notify.New(config.Channel, *secret.Box) (Notifier, error)`; `Notifier.Send(ctx, notify.Alert) error`.
 - `sshmgr.New(Deps) *Manager`; `Run(ctx)`; `Settings(ctx)`; `SafeApply(ctx, set, rollback)`; `AddKey`; `RemoveKey`;
   `BruteforceActive()`.

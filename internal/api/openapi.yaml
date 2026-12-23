@@ -95,6 +95,8 @@ components:
                     type: string
                 name:
                     type: string
+                runbook:
+                    type: string
                 severity:
                     type: string
                 summary:
@@ -121,6 +123,8 @@ components:
                 id:
                     type: string
                 name:
+                    type: string
+                runbook:
                     type: string
                 severity:
                     enum:
@@ -569,6 +573,8 @@ components:
                     items:
                         type: string
                     type: array
+                tags_managed:
+                    type: boolean
             type: object
         FleetSites:
             properties:
@@ -1342,6 +1348,8 @@ components:
                     type: object
                 reason:
                     type: string
+                series_id:
+                    type: string
                 starts_at:
                     format: date-time
                     type: string
@@ -1566,6 +1574,16 @@ components:
                 active_alerts:
                     items:
                         type: object
+                    type: array
+                collected_at:
+                    format: date-time
+                    type: string
+                docker_enabled:
+                    type: boolean
+                failed_collectors:
+                    items:
+                        type: string
+                    nullable: true
                     type: array
                 hardening:
                     properties:
@@ -2209,6 +2227,8 @@ paths:
                                     type: string
                                 reason:
                                     type: string
+                                replace_series:
+                                    type: string
                                 rule:
                                     type: string
                                 server:
@@ -2247,6 +2267,18 @@ paths:
                 "200":
                     description: ok
             summary: Delete a silence (admin)
+    /alerts/silences/series/{id}:
+        delete:
+            parameters:
+                - in: path
+                  name: id
+                  required: true
+                  schema:
+                    type: string
+            responses:
+                "200":
+                    description: ok
+            summary: Cancel active and future windows in a series (admin)
     /audit:
         get:
             parameters:
@@ -2379,6 +2411,28 @@ paths:
                                 type: object
                     description: written
             summary: Back up SQLite, the agent store and (central) a VictoriaMetrics snapshot (admin)
+    /backup/health:
+        get:
+            responses:
+                "200":
+                    content:
+                        application/json:
+                            schema:
+                                properties:
+                                    last_success:
+                                        format: date-time
+                                        type: string
+                                    state:
+                                        enum:
+                                            - ok
+                                            - missing
+                                            - failed
+                                            - stale
+                                            - incomplete
+                                        type: string
+                                type: object
+                    description: ok
+            summary: Check the most recent backup in the configured directory
     /certs:
         get:
             responses:
@@ -2405,6 +2459,29 @@ paths:
                 "503":
                     description: no local collector (central server)
             summary: Scan certificates now (returns the last scan if one ran in the past 10 seconds)
+    /containers:
+        get:
+            responses:
+                "200":
+                    content:
+                        application/json:
+                            schema:
+                                items:
+                                    properties:
+                                        image:
+                                            type: string
+                                        name:
+                                            type: string
+                                        state:
+                                            type: string
+                                        status:
+                                            type: string
+                                    type: object
+                                type: array
+                    description: ok
+                "404":
+                    description: Docker monitoring disabled
+            summary: List Docker containers on this agent when enabled
     /fleet/enrollment-tokens:
         post:
             requestBody:
@@ -2739,6 +2816,40 @@ paths:
                 "409":
                     description: not toggleable or already in that state
             summary: Queue a safe enable/disable of a site on one server (web:write); the result arrives as a fleet op
+    /fleet/tags:
+        post:
+            requestBody:
+                content:
+                    application/json:
+                        schema:
+                            properties:
+                                ids:
+                                    items:
+                                        type: string
+                                    maxItems: 100
+                                    minItems: 1
+                                    type: array
+                                    uniqueItems: true
+                                mode:
+                                    enum:
+                                        - add
+                                        - remove
+                                        - agent
+                                    type: string
+                                tags:
+                                    items:
+                                        type: string
+                                    maxItems: 20
+                                    type: array
+                            required:
+                                - ids
+                                - mode
+                            type: object
+                required: true
+            responses:
+                "200":
+                    description: ok
+            summary: Update server tags or resume agent updates (admin)
     /harden/checks:
         get:
             responses:
