@@ -5,6 +5,8 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -122,5 +124,37 @@ func TestTokensAndEdges(t *testing.T) {
 	}
 	if !strings.Contains(TOTPURL("SK", "a b", "S"), "otpauth://totp/") || VerifyTOTP("!!", "123456", time.Now()) {
 		t.Fatal("totp helpers")
+	}
+}
+
+func TestParallelLoginsCannotBypassLockout(t *testing.T) {
+	s, err := db.Open(filepath.Join(t.TempDir(), "a.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	box, _ := secret.New(strings.Repeat("ab", 32))
+	a := NewService(s, box, time.Hour)
+	if _, _, err := a.CreateUser(t.Context(), "admin", "correct horse battery", "admin"); err != nil {
+		t.Fatal(err)
+	}
+	var checked atomic.Int32
+	var wg sync.WaitGroup
+	for range 3 * MaxFailures {
+		wg.Go(func() {
+			if _, _, err := a.Login(t.Context(), "admin", "wrong password", "000000", ""); err == ErrBadCredentials {
+				checked.Add(1)
+			}
+		})
+	}
+	wg.Wait()
+	if n := checked.Load(); n > MaxFailures {
+		t.Fatalf("%d passwords checked, the limit is %d", n, MaxFailures)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	a.login <- struct{}{}
+	if _, _, err := a.Login(ctx, "admin", "x", "0", ""); err != context.Canceled {
+		t.Fatalf("a client that left must not wait: %v", err)
 	}
 }

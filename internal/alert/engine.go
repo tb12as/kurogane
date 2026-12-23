@@ -44,6 +44,8 @@ type Deps struct {
 	Firewall *firewall.Manager
 	ServerID string
 	Publish  func(event string, v any)
+
+	NewNotifier func(config.Channel, *secret.Box) (notify.Notifier, error) // default notify.New
 }
 
 const (
@@ -60,8 +62,15 @@ func Escalated(previous, current string) bool {
 
 type rule struct {
 	db.AlertRule
-	n    node // nil for externally fired rules
-	crit node // optional escalation to critical
+	n       node     // nil for externally fired rules
+	crit    node     // optional escalation to critical
+	metrics []string // metrics n reads
+}
+
+// pend is a condition that is true but has not yet held for the rule's duration.
+type pend struct {
+	rule  string
+	since time.Time
 }
 
 // Engine evaluates samples against rules and delivers alerts.
@@ -71,7 +80,7 @@ type Engine struct {
 
 	mu       sync.Mutex
 	rules    map[string]*rule
-	pending  map[string]time.Time // fingerprint -> condition first true
+	pending  map[string]pend // by fingerprint
 	open     map[string]db.AlertEvent
 	base     map[string]*baseline
 	last     *collector.Snapshot
@@ -88,7 +97,7 @@ type Engine struct {
 
 // NewEngine seeds built-in and configured rules and loads open events and baselines.
 func NewEngine(d Deps) (*Engine, error) {
-	e := &Engine{d: d, now: time.Now, rules: map[string]*rule{}, pending: map[string]time.Time{},
+	e := &Engine{d: d, now: time.Now, rules: map[string]*rule{}, pending: map[string]pend{},
 		open: map[string]db.AlertEvent{}, base: map[string]*baseline{}, proj: map[string]float64{},
 		sent: map[string][]time.Time{}, overflow: map[string]int{}, wake: make(chan struct{}, 1)}
 	if d.Cfg == nil {
@@ -97,6 +106,9 @@ func NewEngine(d Deps) (*Engine, error) {
 	}
 	if e.d.ServerID == "" {
 		e.d.ServerID = d.Cfg.ServerName
+	}
+	if e.d.NewNotifier == nil {
+		e.d.NewNotifier = notify.New
 	}
 	ctx := context.Background()
 	if err := e.seed(ctx); err != nil {
@@ -216,6 +228,7 @@ func (e *Engine) Reload(ctx context.Context) error {
 				slog.Error("alert rule invalid, skipped", "rule", r.ID, "err", err)
 				continue
 			}
+			x.metrics = metrics(x.n, nil)
 		}
 		if c := critExpr[r.ID]; c != "" {
 			x.crit, _ = parse(c)
@@ -223,7 +236,7 @@ func (e *Engine) Reload(ctx context.Context) error {
 		rules[r.ID] = x
 	}
 	chans, notif := map[string]config.Channel{}, map[string]notify.Notifier{}
-	all := append([]config.Channel{}, e.d.Cfg.Alerts.Channels...)
+	var all []config.Channel
 	dbc, err := e.d.DB.ListChannels(ctx)
 	if err != nil {
 		return err
@@ -231,9 +244,10 @@ func (e *Engine) Reload(ctx context.Context) error {
 	for _, c := range dbc {
 		all = append(all, channelFromDB(c))
 	}
+	all = append(all, e.d.Cfg.Alerts.Channels...) // last, so config wins on a name clash
 	for _, c := range all {
 		chans[c.Name] = c
-		n, err := notify.New(c, e.d.Box)
+		n, err := e.d.NewNotifier(c, e.d.Box)
 		if err != nil {
 			slog.Warn("alert channel unavailable", "channel", c.Name, "err", secret.Redact(err.Error()))
 			continue
@@ -278,18 +292,41 @@ func (e *Engine) Eval(ctx context.Context, s *collector.Snapshot) {
 	}
 	e.mu.Unlock()
 
+	failed, have := map[string]bool{}, map[string]bool{}
+	for _, c := range s.FailedCollectors {
+		failed[c] = true
+	}
+	if len(failed) > 0 {
+		for _, x := range samples {
+			have[x.Metric] = true
+		}
+	}
+	seen := map[string]bool{}
+	partial := map[string]bool{} // evaluated rule -> a collector it needs failed, so a missing series proves nothing
 	for _, r := range rules {
 		res := r.n.eval(samples)
+		blind := false // one whole side of the expression is missing
+		partial[r.ID] = false
+		for _, m := range r.metrics {
+			p, _, _ := strings.Cut(m, ".")
+			for _, c := range metricCollectors[p] {
+				if failed[c] {
+					partial[r.ID] = true
+					blind = blind || !have[m]
+				}
+			}
+		}
 		var crit map[string]inst
 		if r.crit != nil {
 			crit = r.crit.eval(samples)
 		}
-		seen := map[string]bool{}
 		for k, in := range res {
 			fp := fingerprint(e.d.ServerID, r.ID, in.labels)
 			seen[fp] = true
 			if !in.ok {
-				e.clear(ctx, fp)
+				if !blind {
+					e.clear(ctx, fp)
+				}
 				continue
 			}
 			sev := r.Severity
@@ -297,11 +334,12 @@ func (e *Engine) Eval(ctx context.Context, s *collector.Snapshot) {
 				sev = "critical"
 			}
 			e.mu.Lock()
-			first, ok := e.pending[fp]
+			p, ok := e.pending[fp]
 			if !ok {
-				first = now
-				e.pending[fp] = now
+				p = pend{r.ID, now}
+				e.pending[fp] = p
 			}
+			first := p.since
 			e.mu.Unlock()
 			if now.Sub(first) < r.For {
 				continue
@@ -309,20 +347,43 @@ func (e *Engine) Eval(ctx context.Context, s *collector.Snapshot) {
 			title, text, fields := describe(r, in, s, now.Sub(first))
 			e.raise(ctx, r, fp, in.labels, sev, title, text, fields, first, in.v, onceRules[r.ID])
 		}
-		// series that disappeared clear their alerts
-		e.mu.Lock()
-		var gone []string
-		for fp, ev := range e.open {
-			if ev.RuleID == r.ID && !seen[fp] && strings.HasPrefix(fp, e.d.ServerID+"|") {
-				gone = append(gone, fp)
-			}
+	}
+
+	// clear alerts and timers whose series disappeared or whose rule was disabled or deleted
+	e.mu.Lock()
+	var gone []string
+	stale := func(id, fp string) bool {
+		if !strings.HasPrefix(fp, e.d.ServerID+"|") {
+			return false // the central server also stores alerts of its agents
 		}
-		e.mu.Unlock()
-		for _, fp := range gone {
-			e.clear(ctx, fp)
+		r := e.rules[id]
+		if r == nil || !r.Enabled {
+			return true
+		}
+		part, evaluated := partial[id]
+		return evaluated && !part && !seen[fp]
+	}
+	for fp, ev := range e.open {
+		if stale(ev.RuleID, fp) {
+			gone = append(gone, fp)
 		}
 	}
+	for fp, p := range e.pending {
+		if stale(p.rule, fp) {
+			gone = append(gone, fp)
+		}
+	}
+	e.mu.Unlock()
+	for _, fp := range gone {
+		e.clear(ctx, fp)
+	}
 }
+
+// metricCollectors maps the first part of a metric name to the collectors that produce it.
+var metricCollectors = map[string][]string{"cpu": {"cpu"}, "load": {"cpu"}, "mem": {"mem"}, "swap": {"mem"},
+	"disk": {"disk"}, "diskio": {"disk"}, "net": {"net", "conn"}, "proc": {"proc"}, "sys": {"system"},
+	"service": {"services"}, "agent": {"self"}, "website": {"websites"}, "http": {"nginx"}, "redis": {"redis"},
+	"cert": {"certs"}, "web": {"web"}}
 
 // Fire handles externally detected events (CONTRACTS.md rule ids).
 func (e *Engine) Fire(ctx context.Context, ev Event) {

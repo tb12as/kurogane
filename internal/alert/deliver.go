@@ -38,6 +38,11 @@ func (e *Engine) dispatch(ctx context.Context, r *rule, labels map[string]string
 		}
 		e.mu.Unlock()
 	}
+	e.Enqueue(ctx, chans, a)
+}
+
+// Enqueue queues a for the named channels; Run delivers it with retries.
+func (e *Engine) Enqueue(ctx context.Context, chans []string, a notify.Alert) {
 	now := e.now()
 	for _, ch := range chans {
 		q := queued{Channel: ch, Alert: a, Next: now, Created: now}
@@ -99,10 +104,16 @@ func (e *Engine) Flush(ctx context.Context) {
 		_ = e.d.Store.Delete(queueBucket, k)
 	}
 	blocked := map[[2]string]bool{}
+	down := map[string]bool{} // one failed send per round: each can take the full timeout and holds up other channels
 	for _, it := range items {
 		id := [2]string{it.q.Channel, it.q.Alert.ID}
-		if !blocked[id] && e.deliver(ctx, it.k, it.q) {
+		if down[it.q.Channel] || blocked[id] {
+			continue
+		}
+		waiting := e.now().Before(it.q.Next)
+		if e.deliver(ctx, it.k, it.q) {
 			blocked[id] = true
+			down[it.q.Channel] = !waiting
 		}
 	}
 	e.summaries(ctx)

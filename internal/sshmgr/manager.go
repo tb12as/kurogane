@@ -37,6 +37,8 @@ type Manager struct {
 	applyMu sync.Mutex // one sshd change at a time
 	timer   *time.Timer
 
+	keysMu sync.Mutex // guards read-modify-write of authorized_keys files and the key inventory
+
 	bfMu     sync.Mutex
 	failures map[string][]time.Time
 	alerted  map[string]time.Time

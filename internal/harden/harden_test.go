@@ -677,3 +677,21 @@ func TestRealHostScan(t *testing.T) {
 		t.Fatal("scan exceeded 30 s")
 	}
 }
+
+// on a systemd host package commands run in their own unit, outside the limits of the agent
+func TestPackageFixRunsInUnit(t *testing.T) {
+	const show = "systemctl show " + executor.PkgUnit + " -p ActiveState"
+	run := "systemd-run " + strings.Join(executor.PkgArgs, " ") + " apt-get install -y auditd"
+	for state, fails := range map[string]bool{"inactive": false, "failed": true} {
+		e := newEnv(t, fixture{files: map[string]string{"/run/systemd/system/": ""}, out: map[string]string{
+			show: "ActiveState=" + state + "\n", "journalctl -u " + executor.PkgUnit + "*": "E: no such package\n"}})
+		_, err := e.s.Fix(t.Context(), "LOG-AUDITD", false)
+		if fails != (err != nil) || fails && !strings.Contains(err.Error(), "E: no such package") {
+			t.Fatalf("%s: %v", state, err)
+		}
+		e.called(run)
+		if e.fx.Called("systemctl start auditd") == fails {
+			t.Fatalf("%s: wrong commands after the install", state)
+		}
+	}
+}

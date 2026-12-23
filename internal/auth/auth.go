@@ -75,13 +75,15 @@ type Service struct {
 	Issuer     string
 	OIDC       *OIDC
 	now        func() time.Time
+	login      chan struct{} // one login at a time: argon2id takes 64 MB and the failure count must not race
 }
 
 func NewService(s db.Store, box *secret.Box, ttl time.Duration) *Service {
 	if ttl <= 0 {
 		ttl = 12 * time.Hour
 	}
-	return &Service{S: s, Box: box, SessionTTL: ttl, Issuer: "Kurogane", now: time.Now}
+	return &Service{S: s, Box: box, SessionTTL: ttl, Issuer: "Kurogane", now: time.Now,
+		login: make(chan struct{}, 1)}
 }
 
 // CreateUser adds a user with a TOTP secret; returns the otpauth URL to enroll the authenticator.
@@ -107,6 +109,12 @@ func (a *Service) CreateUser(ctx context.Context, name, password, role string) (
 
 // Login verifies password + TOTP (mandatory for the web UI) and opens a session.
 func (a *Service) Login(ctx context.Context, name, password, code, ip string) (db.Session, db.User, error) {
+	select {
+	case a.login <- struct{}{}:
+		defer func() { <-a.login }()
+	case <-ctx.Done(): // the client gave up while waiting
+		return db.Session{}, db.User{}, ctx.Err()
+	}
 	now := a.now()
 	u, err := a.S.GetUserByName(ctx, name)
 	if err != nil {

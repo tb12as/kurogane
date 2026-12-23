@@ -46,7 +46,7 @@ func (m *Manager) tailInit() {
 func (m *Manager) tail(ctx context.Context) {
 	if m.tailPath == "" {
 		now := m.now()
-		out, err := m.d.Ex.Run(ctx, "journalctl", "_COMM=sshd", "--since", m.lastJrnl.Format("2006-01-02 15:04:05"),
+		out, err := m.d.Ex.Run(ctx, "journalctl", "_COMM=sshd", "_COMM=sshd-session", "--since", m.lastJrnl.Format("2006-01-02 15:04:05"),
 			"-o", "short-iso", "--no-pager")
 		m.lastJrnl = now
 		if err == nil {
@@ -103,6 +103,7 @@ func (m *Manager) handleLines(ctx context.Context, text string) {
 
 func (m *Manager) onLogin(ctx context.Context, ev Login) {
 	if ev.Fingerprint != "" && m.d.DB != nil {
+		m.keysMu.Lock()
 		if ks, err := m.d.DB.FindKeys(ctx, ev.Fingerprint); err == nil {
 			for _, k := range ks {
 				if k.User == ev.User && k.ServerID == m.d.ServerID {
@@ -111,6 +112,7 @@ func (m *Manager) onLogin(ctx context.Context, ev Login) {
 				}
 			}
 		}
+		m.keysMu.Unlock()
 	}
 	cfg := m.d.Cfg.Alerts
 	newIP := true

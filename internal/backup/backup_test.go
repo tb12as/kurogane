@@ -235,3 +235,34 @@ func TestBackupHealth(t *testing.T) {
 	}
 	check("incomplete", time.Time{})
 }
+
+func TestBackupIncludesCentralCA(t *testing.T) {
+	cfg := &config.Config{ServerName: "c", DataDir: t.TempDir()}
+	meta, err := db.Open(cfg.MetaDB())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer meta.Close()
+	if err := os.Mkdir(filepath.Join(cfg.DataDir, "ca"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range caFiles {
+		if err := os.WriteFile(filepath.Join(cfg.DataDir, f), []byte(f), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	dir, _, err := Run(t.Context(), Options{Cfg: cfg, DB: meta, Dest: t.TempDir()})
+	if err != nil || !isBackup(dir) {
+		t.Fatal(dir, err)
+	}
+	fresh := t.TempDir() // a new host has no ca directory yet
+	if _, err := Restore(dir, RestoreOpts{MetaDB: filepath.Join(fresh, "kurogane.db"), CADir: filepath.Join(fresh, "ca")}); err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range caFiles {
+		st, err := os.Stat(filepath.Join(fresh, f))
+		if b, _ := os.ReadFile(filepath.Join(fresh, f)); err != nil || string(b) != f || st.Mode().Perm() != 0o600 {
+			t.Fatalf("%s: %q %v", f, b, err)
+		}
+	}
+}

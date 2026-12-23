@@ -2,6 +2,7 @@ package api
 
 import (
 	"errors"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/url"
@@ -38,7 +39,12 @@ func (s *Server) sshRoutes() {
 	}
 	m := s.SSH
 	s.Route("GET /ssh/keys", auth.ScopeRead, func(r *http.Request) (any, error) {
-		return m.Keys(r.Context(), r.URL.Query().Get("user"))
+		ks, err := m.Keys(r.Context(), r.URL.Query().Get("user"))
+		if err != nil && len(ks) > 0 {
+			slog.Warn("some authorized_keys files could not be read", "err", err)
+			return ks, nil
+		}
+		return ks, err
 	})
 	s.Route("POST /ssh/keys", auth.ScopeSSH, func(r *http.Request) (any, error) {
 		var q struct {

@@ -5,11 +5,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
-	"strings"
 	"time"
 
 	"github.com/tb12as/kurogane/internal/alert"
-	"github.com/tb12as/kurogane/internal/config"
 	"github.com/tb12as/kurogane/internal/db"
 	"github.com/tb12as/kurogane/internal/notify"
 	"github.com/tb12as/kurogane/internal/pb"
@@ -131,37 +129,14 @@ func (c *Central) Channels(srv db.Server, rule, severity string) []string {
 		add("default")
 	}
 	if len(out) == 0 && len(r) == 0 {
-		for _, ch := range c.channels(context.Background()) {
+		for _, ch := range c.API.Alerts.Channels() {
 			out = append(out, ch.Name)
 		}
 	}
 	return out
 }
 
-// channels merges config channels with UI-managed ones from the database (config wins on name clash).
-func (c *Central) channels(ctx context.Context) []config.Channel {
-	out := append([]config.Channel{}, c.Cfg.Alerts.Channels...)
-	seen := map[string]bool{}
-	for _, ch := range out {
-		seen[ch.Name] = true
-	}
-	dbc, _ := c.DB.ListChannels(ctx)
-	for _, d := range dbc {
-		if seen[d.Name] {
-			continue
-		}
-		m := d.Config
-		ch := config.Channel{Name: d.Name, Type: d.Type, WebhookURL: m["webhook_url"], WebhookURLEnv: m["webhook_url_env"],
-			ChatID: m["chat_id"], SMTPAddr: m["smtp_addr"], SMTPUser: m["smtp_user"], From: m["from"]}
-		if m["to"] != "" {
-			ch.To = strings.Split(m["to"], ",")
-		}
-		out = append(out, ch)
-	}
-	return out
-}
-
-// route delivers ev to the server's channels in the background.
+// route queues ev for the server's channels; the alert engine delivers it with retries.
 func (c *Central) route(ctx context.Context, id string, ev db.AlertEvent) {
 	srv, err := c.DB.GetServer(ctx, id)
 	if err != nil {
@@ -174,30 +149,10 @@ func (c *Central) route(ctx context.Context, id string, ev db.AlertEvent) {
 	if len(names) == 0 {
 		return
 	}
-	want := map[string]bool{}
-	for _, n := range names {
-		want[n] = true
-	}
 	a := notify.Alert{ID: ev.ID, Rule: ev.RuleID, Server: srv.Name, Severity: ev.Severity, State: ev.State,
 		Title: ev.Summary, Text: ev.Summary, StartedAt: ev.StartedAt, ResolvedAt: ev.ResolvedAt, DashboardURL: c.Cfg.DashboardURL}
 	if rule, err := c.DB.GetRule(ctx, ev.RuleID); err == nil {
 		a.Runbook = rule.Runbook
 	}
-	for _, ch := range c.channels(ctx) {
-		if !want[ch.Name] {
-			continue
-		}
-		n, err := c.NewNotifier(ch, c.Box)
-		if err != nil || n == nil {
-			slog.Warn("alert channel unusable", "channel", ch.Name, "err", err)
-			continue
-		}
-		go func(name string) {
-			sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
-			defer cancel()
-			if err := n.Send(sctx, a); err != nil {
-				slog.Warn("alert delivery failed", "channel", name, "err", err)
-			}
-		}(ch.Name)
-	}
+	c.API.Alerts.Enqueue(ctx, names, a)
 }

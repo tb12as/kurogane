@@ -21,7 +21,7 @@ paths:
         - {name: names, in: query, schema: {type: string}, description: "comma-separated names or prefixes, e.g. cpu,mem,disk.used_pct; empty = all"}
         - {name: from, in: query, schema: {type: string}, description: "RFC3339, unix seconds, or relative duration ago (6h, 7d); default to-1h"}
         - {name: to, in: query, schema: {type: string}, description: "same formats as from; default now"}
-        - {name: step, in: query, schema: {type: string}, description: "Go duration bucket (10s, 1m); default ~360 points. Steps >= 1m or windows past raw retention read 1-minute rollups"}
+        - {name: step, in: query, schema: {type: string}, description: "Go duration bucket (10s, 1m); minimum 1s, default ~360 points. Steps >= 1m or windows past raw retention read 1-minute rollups"}
       responses:
         "200": {description: ok, content: {application/json: {schema: {$ref: "#/components/schemas/MetricHistory"}}}}
         "400": {description: invalid from/to/step, content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}

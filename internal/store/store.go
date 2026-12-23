@@ -262,9 +262,10 @@ func (s *Store) Query(q Query, rawRetention time.Duration) ([]Series, error) {
 		sum, max float64
 		n        int
 	}
-	step := q.Step.Milliseconds()
+	step := max(q.Step.Milliseconds(), 1)
 	data := map[uint64]map[int64]*bucketAgg{}
 	s.rw.RLock()
+	defer s.rw.RUnlock()
 	err := s.db.View(func(tx *bolt.Tx) error {
 		c := tx.Bucket(bucket).Cursor()
 		end := q.To.UnixMilli()
@@ -292,7 +293,6 @@ func (s *Store) Query(q Query, rawRetention time.Duration) ([]Series, error) {
 		}
 		return nil
 	})
-	s.rw.RUnlock()
 	if err != nil {
 		return nil, err
 	}

@@ -2,8 +2,14 @@ package checks
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"slices"
 	"strings"
+	"time"
+
+	"github.com/tb12as/kurogane/internal/executor"
+	"github.com/tb12as/kurogane/internal/hostfs"
 )
 
 // Apply performs a planned diff: files, modes, sshd settings (safe-apply), then commands.
@@ -42,11 +48,53 @@ func Apply(ctx context.Context, e *Env, d Diff) error {
 // RunCmds runs commands in order, stopping at the first failure.
 func RunCmds(ctx context.Context, e *Env, cmds [][]string) error {
 	for _, c := range cmds {
-		if _, err := e.Ex.Run(ctx, c[0], c[1:]...); err != nil {
+		run := e.Ex.Run
+		if (c[0] == "apt-get" || c[0] == "dnf") && hostfs.Exists("/run/systemd/system") {
+			run = e.runPkg
+		}
+		if _, err := run(ctx, c[0], c[1:]...); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// package installs may take long; polling keeps the executor free for other work such as the sshd rollback
+const (
+	pkgPoll    = 2 * time.Second
+	pkgTimeout = 30 * time.Minute
+)
+
+// runPkg runs a package command in its own systemd unit: inside the agent it would share the CPU quota and be killed
+// by the executor timeout or an agent restart, leaving packages half installed.
+func (e *Env) runPkg(ctx context.Context, cmd string, args ...string) ([]byte, error) {
+	// a failed run stays loaded for inspection and blocks the unit name
+	_, _ = e.Ex.Run(ctx, "systemctl", "reset-failed", executor.PkgUnit)
+	if out, err := e.Ex.Run(ctx, "systemd-run", append(append(slices.Clone(executor.PkgArgs), cmd), args...)...); err != nil {
+		return out, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, pkgTimeout)
+	defer cancel()
+	for {
+		select {
+		case <-ctx.Done():
+			return nil, fmt.Errorf("%s is still running: follow it with `journalctl -fu %s`, then scan again", cmd,
+				executor.PkgUnit)
+		case <-time.After(pkgPoll):
+		}
+		out, err := e.Ex.Run(ctx, "systemctl", "show", executor.PkgUnit, "-p", "ActiveState")
+		if err != nil {
+			continue
+		}
+		switch strings.TrimSpace(string(out)) {
+		case "ActiveState=inactive": // a successful transient unit is unloaded
+			return nil, nil
+		case "ActiveState=failed":
+			logs, _ := e.Ex.Run(ctx, "journalctl", "-u", executor.PkgUnit, "-n", "5", "-o", "cat", "--no-pager")
+			return nil, &executor.RunError{Cmd: cmd + " " + strings.Join(args, " "),
+				Err: errors.New("see `journalctl -u " + executor.PkgUnit + "`"), Stderr: strings.TrimSpace(string(logs))}
+		}
+	}
 }
 
 // Render produces the human-readable dry-run diff.

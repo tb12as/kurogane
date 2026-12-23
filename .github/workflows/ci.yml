@@ -40,11 +40,19 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
+        with: {fetch-depth: 0}  # the UI check below reads the history
       - uses: pnpm/action-setup@v4
         with: {version: 10}
       - uses: actions/setup-node@v4
         with: {node-version: 24, cache: pnpm, cache-dependency-path: web/pnpm-lock.yaml}
-      - run: cd web && pnpm install --frozen-lockfile && pnpm gen:api && pnpm typecheck && pnpm generate
+      # releases embed the committed UI; its build id is random, so compare commits instead of content
+      - name: committed UI is not older than its sources
+        run: |
+          src=$(git log -1 --format=%H -- web/app web/public web/nuxt.config.ts web/package.json web/pnpm-lock.yaml ':!web/app/types/api.d.ts')
+          out=$(git log -1 --format=%H -- web/.output/public)
+          git merge-base --is-ancestor "$src" "$out" ||
+            { echo "web sources changed in $src after the last UI build $out: run pnpm generate and commit web/.output/public"; exit 1; }
+      - run: cd web && pnpm install --frozen-lockfile && pnpm gen:api && pnpm typecheck && pnpm test && pnpm generate
 
   # integration per supported distro (HD-7, §12): every hardening check scan/fix/revert, lockout rollback test
   integration:

@@ -17,6 +17,7 @@ import (
 	"log/slog"
 	"net"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -35,6 +36,7 @@ import (
 	"github.com/tb12as/kurogane/internal/notify"
 	"github.com/tb12as/kurogane/internal/pb"
 	"github.com/tb12as/kurogane/internal/secret"
+	"github.com/tb12as/kurogane/internal/store"
 	"github.com/tb12as/kurogane/web"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials"
@@ -52,6 +54,7 @@ const maxVMBuf = 64 << 20
 type Central struct {
 	Cfg     *config.Config
 	DB      *db.SQLite
+	Store   *store.Store // alert delivery queue
 	Box     *secret.Box
 	Audit   *audit.Logger
 	CA      *CA
@@ -59,7 +62,7 @@ type Central struct {
 	API     *api.Server
 	Version string
 
-	// NewNotifier builds channel notifiers (tests replace it).
+	// NewNotifier builds channel notifiers (tests replace it, then reload the alert engine).
 	NewNotifier func(config.Channel, *secret.Box) (notify.Notifier, error)
 
 	mu       sync.Mutex
@@ -99,6 +102,11 @@ func New(cfg *config.Config, version string) (*Central, error) {
 	if c.DB, err = db.Open(cfg.MetaDB()); err != nil {
 		return nil, err
 	}
+	// not agent.db: an agent on the same host may share data_dir and locks that file
+	if c.Store, err = store.Open(filepath.Join(cfg.DataDir, "central.db")); err != nil {
+		return nil, errors.Join(fmt.Errorf("open %s/central.db: %w (is another central server running?)", cfg.DataDir, err),
+			c.DB.Close())
+	}
 	c.Audit = &audit.Logger{Store: c.DB, ServerID: "central"}
 	au := auth.NewService(c.DB, c.Box, cfg.Auth.SessionTTL)
 	if o, err := auth.NewOIDC(context.Background(), cfg.Auth.OIDC); err != nil {
@@ -107,8 +115,10 @@ func New(cfg *config.Config, version string) (*Central, error) {
 		au.OIDC = o
 	}
 	hub := api.NewHub()
-	al, err := alert.NewEngine(alert.Deps{Cfg: cfg, DB: c.DB, Box: c.Box, Audit: c.Audit, ServerID: "central",
-		Publish: hub.Publish})
+	al, err := alert.NewEngine(alert.Deps{Cfg: cfg, DB: c.DB, Store: c.Store, Box: c.Box, Audit: c.Audit, ServerID: "central",
+		Publish: hub.Publish, NewNotifier: func(ch config.Channel, b *secret.Box) (notify.Notifier, error) {
+			return c.NewNotifier(ch, b)
+		}})
 	if err != nil {
 		return nil, err
 	}
@@ -135,12 +145,12 @@ func New(cfg *config.Config, version string) (*Central, error) {
 	return c, nil
 }
 
-// Close releases the database.
+// Close releases the databases.
 func (c *Central) Close() error {
 	regMu.Lock()
 	delete(byAPI, c.API)
 	regMu.Unlock()
-	return c.DB.Close()
+	return errors.Join(c.Store.Close(), c.DB.Close())
 }
 
 // GRPC builds the gRPC server with mutual TLS (see package doc).

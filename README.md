@@ -359,8 +359,14 @@ central server control of the entire tag list, including tags used for alert rou
 **Resume agent updates on reconnect** keeps the current tags until the agent reports a nonempty list.
 These actions leave the agent configuration file unchanged.
 
-`krgn backup` (nightly on the central server) writes SQLite `VACUUM INTO` plus a VictoriaMetrics snapshot;
-`krgn restore` reverses it.
+Deleting a person, or removing a key from a person, queues the removal of the key on every server. A key that
+another person also owns stays in place. A server that is already enrolled can only be replaced with a token created
+for its name (`krgn server token create --name <server>`).
+
+`krgn backup` (nightly on the central server) writes SQLite `VACUUM INTO`, the central CA and a VictoriaMetrics
+snapshot; `krgn restore` reverses it. The backup contains the private key of the CA, so restrict access to it. The
+backup does not contain `secret_key`: store a copy of that file in a separate place. Without it, TOTP secrets and
+channel URLs cannot be decrypted after a restore.
 
 ## Security model
 

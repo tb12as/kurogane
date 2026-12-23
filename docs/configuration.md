@@ -45,7 +45,7 @@ the error names the offending key: check it with `journalctl -u kurogane -n 20`.
 | `server_name` | string | host name | Name shown in the UI, in alert messages and to the central server. |
 | `tags` | list | `[]` | Free-form labels. The central server uses them for filtering and for `tag:` alert routing. |
 | `listen` | host:port | `127.0.0.1:9443` | Address of the agent web UI and API. A non-loopback address requires `tls.cert`, `tls.key` and `tls.allow_remote: true`. |
-| `data_dir` | path | `/var/lib/kurogane` | Holds `kurogane.db` (metadata), `agent.db` (metrics) and `backups/`. |
+| `data_dir` | path | `/var/lib/kurogane` | Holds `kurogane.db` (metadata), `agent.db` (metrics) and `backups/`. On the central server it also holds `ca/` (certificate authority) and `central.db` (alert delivery queue). |
 | `dashboard_url` | URL | empty | Public dashboard address. When set, alert messages link to the alert in the UI. |
 | `secret_key` | path | `/etc/kurogane/secret.key` | Key used to seal webhook URLs and other secrets. Created on first use; it must be mode `0600`. |
 | `privsep` | bool | `true` | Runs the API, collectors and rules in an unprivileged worker under the `kurogane` user, while a root parent executes an allowlist of typed operations. It only takes effect when the agent starts as root and the `kurogane` user exists. |
@@ -489,7 +489,7 @@ Agent side of a fleet. Leave this section out for a standalone server.
 | Key | Type | Default | Description |
 |-----|------|---------|-------------|
 | `central.addr` | host:port | empty | gRPC address of the central server, for example `central.example.com:9444`. |
-| `central.enrollment_token` | string | empty | One-time token from `krgn server token create`. Only needed for the first connection; the token embeds a pin of the central CA. |
+| `central.enrollment_token` | string | empty | One-time token from `krgn server token create`. Only needed for the first connection; the token embeds a pin of the central CA. To enroll a server name again, create the token with `--name`. |
 | `central.ca_file` | path | empty | PEM CA certificate of the central server. When set, it replaces the pin in the token. |
 
 ## `server`
@@ -523,6 +523,10 @@ VictoriaMetrics, which stores fleet metrics.
 | `server.backup.dest` | path | `<data_dir>/backups` | Backup destination directory. |
 | `server.backup.schedule` | cron | `"30 2 * * *"` | When the nightly backup runs. |
 | `server.backup.keep` | int | `7` | Number of backups to keep. |
+
+A central backup contains `kurogane.db`, the certificate authority in `ca/` and the VictoriaMetrics snapshot. Restrict
+access to it, because `ca/ca.key` can sign agent certificates. A backup never contains the file named by `secret_key`.
+Store a copy of that file separately and put it back before starting a restored server.
 
 **Check backups** and `krgn doctor` inspect this directory only. They check the manifest, file names,
 checksum format and presence of the listed files or snapshot directory. They do not recompute checksums

@@ -80,6 +80,10 @@ func (f *fleetSrv) Enroll(ctx context.Context, req *pb.EnrollRequest) (*pb.Enrol
 		srv = db.Server{ID: db.NewID(), Name: name, Tags: req.GetTags(), Status: "offline", Score: -1}
 	} else if err != nil {
 		return nil, status.Error(codes.Internal, err.Error())
+	} else if tok.ServerName == "" {
+		// the agent picked this name itself: it must not replace another server's certificate and get its keys
+		return nil, status.Errorf(codes.AlreadyExists, "server %q is already enrolled: to replace it, create a token "+
+			"for it with `kurogane server token create --name %s`; otherwise set another server_name", name, name)
 	}
 	cert, fp, err := c.CA.SignClient(csr.PublicKey, srv.ID)
 	if err != nil {

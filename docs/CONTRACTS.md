@@ -8,6 +8,7 @@ Shared agreements between packages. Source of truth for requirements: `docs/PRD.
 - Every host path read goes through `hostfs.P()` / `hostfs.Read()` so tests can use fixture trees (`KRGN_ROOT`).
 - Every privileged write or command goes through `executor.Executor` (allowlist in `internal/executor/executor.go`).
   Add a command to the allowlist only if strictly needed, with the narrowest first-argument list.
+  Package installs run as `systemd-run` + `executor.PkgArgs` in `kurogane-pkg.service`, outside the agent's limits.
 - Every mutating action records `audit.Logger.Record(ctx, action, target, before, after)`.
 - Errors shown to users state the cause and the next step (PRD §11.5).
 - Tests use `executor.NewFake()` + `hostfs.Root = t.TempDir()`; never touch the real host.
@@ -67,6 +68,7 @@ Details that are not numbers live in `collector.Snapshot` (`System`, `TopCPU`, `
   `Rule` + `Labels`. Rule IDs for externally fired events: `ssh_bruteforce`, `ssh_login`, `ssh_config_changed`,
   `ssh_rolled_back`, `hardening_drift`, `agent_offline`, `updates_pending`, `ddos`, `web_config_invalid`,
   `site_change_rolled_back`.
+  `Enqueue(ctx, channels, notify.Alert)` queues a prepared message; the central server routes agent alerts this way.
 - Alert history: `GET /alerts/events` and `GET /alerts/events/export` accept `from`, `to`, and `since`.
   `GET /alerts/events/summary` (read) returns a summary or a CSV attachment with `format=csv`.
   `POST /alerts/events/summary/send` (admin) accepts `{channel, from?, to?, since?}` and records
@@ -90,4 +92,5 @@ Details that are not numbers live in `collector.Snapshot` (`System`, `TopCPU`, `
   `BruteforceActive()`.
 - `harden.New(Deps) *Service`; `Run(ctx)` (scheduler); `Scan(ctx) (db.Scan, error)`.
 - Fleet-wide key revoke: CLI `ssh keys revoke <fp> --all-servers` calls `POST /fleet/keys/revoke {"fingerprint"}`
-  on the central server API; push is `POST /fleet/keys/push {"person"|"group", "user"}`.
+  on the central server API. `DELETE /fleet/people/{id}` and `DELETE /fleet/people/{id}/keys/{fp}` queue the same
+  removal unless another person owns the key. Push is `POST /fleet/keys/push {"person"|"group", "user"}`.

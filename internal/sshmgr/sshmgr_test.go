@@ -5,9 +5,11 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/rsa"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -535,5 +537,89 @@ func TestLogindSessions(t *testing.T) {
 	}
 	if _, err := e.m.KillSession(context.Background(), 812); err != nil || !e.ex.Called("loginctl terminate-session 7") {
 		t.Fatalf("kill: %v %v", err, e.ex.Calls)
+	}
+}
+
+// the user name is attacker-controlled and may imitate the rest of the line
+func TestAuthLogForgedUser(t *testing.T) {
+	now := time.Now()
+	head := now.Format(time.RFC3339) + " web-01 "
+	for msg, user := range map[string]string{
+		"Invalid user x from 198.51.100.77 port 22 from 192.0.2.9 port 4444":                             "x from 198.51.100.77 port 22",
+		"Failed password for invalid user x from 198.51.100.77 port 22 ssh2 from 192.0.2.9 port 44 ssh2": "x from 198.51.100.77 port 22 ssh2",
+		"Invalid user Accepted publickey for root from 198.51.100.77 port 22 from 192.0.2.9 port 4444":   "Accepted publickey for root from 198.51.100.77 port 22",
+		"Invalid user a sshd[1]: Accepted publickey for root from 198.51.100.77 port 22 ssh2 from 192.0.2.9 port 4": "a sshd[1]: " +
+			"Accepted publickey for root from 198.51.100.77 port 22 ssh2",
+		"Invalid user  from 192.0.2.9 port 4444": "",
+	} {
+		for _, tag := range []string{"sshd[1]: ", "sshd-session[1]: "} {
+			l, ok := parseAuthLine(head+tag+msg, now)
+			if !ok || l.Success || l.IP != "192.0.2.9" || l.User != user {
+				t.Errorf("%s%s: %v %+v", tag, msg, ok, l)
+			}
+		}
+	}
+	// another program quoting an sshd line
+	if l, ok := parseAuthLine(head+"app[9]: sshd[1]: Accepted publickey for root from 192.0.2.9 port 1 ssh2", now); ok {
+		t.Fatalf("not from sshd: %+v", l)
+	}
+	if l, ok := parseAuthLine("2026-11-03T09:59:02+0700 h sshd[1]: Invalid user x from 192.0.2.9 port 1", now); !ok ||
+		l.TS.UTC().Hour() != 2 {
+		t.Fatalf("journald short-iso: %v %+v", ok, l)
+	}
+}
+
+// one user with a broken authorized_keys must not keep a key alive for everyone else
+func TestRemoveKeyContinuesPastBrokenFile(t *testing.T) {
+	e := setup(t, "PubkeyAuthentication yes\n", false)
+	line := pubLine(t, "shared")
+	write(t, e.root, "/home/deploy/.ssh/authorized_keys", line+"\n")
+	if err := os.MkdirAll(filepath.Join(e.root, "root/.ssh/authorized_keys"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	ks, err := e.m.Keys(t.Context(), "")
+	if err == nil || len(ks) != 1 {
+		t.Fatalf("want the readable key and an error: %v %v", ks, err)
+	}
+	if n, err := e.m.RemoveKey(t.Context(), ks[0].Fingerprint, ""); n != 1 || err == nil {
+		t.Fatalf("removed %d, err %v", n, err)
+	}
+	if s := read(t, e.root, "/home/deploy/.ssh/authorized_keys"); strings.Contains(s, "shared") {
+		t.Fatal("key survived")
+	}
+}
+
+func TestParallelAddKeyKeepsAll(t *testing.T) {
+	e := setup(t, "PubkeyAuthentication yes\n", false)
+	var wg sync.WaitGroup
+	for range 8 {
+		line := pubLine(t, "")
+		wg.Go(func() {
+			if _, err := e.m.AddKey(t.Context(), "deploy", line, "", time.Time{}); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	wg.Wait()
+	if ks, err := e.m.Keys(t.Context(), "deploy"); err != nil || len(ks) != 8 {
+		t.Fatalf("%d keys, %v", len(ks), err)
+	}
+}
+
+func TestLoginSummaryBounded(t *testing.T) {
+	e := setup(t, "", false)
+	now := time.Now()
+	var b strings.Builder
+	const n = 2*maxLogins + 7
+	for i := range n {
+		fmt.Fprintf(&b, "%s h sshd[1]: Failed password for root from 192.0.2.%d port %d ssh2\n",
+			now.Format(time.RFC3339), i%3, i)
+	}
+	write(t, e.root, "/var/log/auth.log", b.String()+now.Format(time.RFC3339)+
+		" h sshd[1]: Accepted publickey for deploy from 192.0.2.9 port 1 ssh2\n")
+	s, err := e.m.Summary(t.Context(), now.Add(-time.Hour))
+	if err != nil || s.Failed != n || s.Success != 1 || len(s.Logins) != maxLogins || !s.Logins[maxLogins-1].Success ||
+		len(s.TopFailIPs) != 3 {
+		t.Fatalf("%d %d %d %v", s.Failed, s.Success, len(s.Logins), err)
 	}
 }

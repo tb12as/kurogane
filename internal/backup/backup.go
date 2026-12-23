@@ -1,5 +1,5 @@
 // Package backup implements `kurogane backup` / `restore` (PRD §9 backups, §11.4): SQLite VACUUM INTO, the
-// agent's bbolt store and, on the central server, a VictoriaMetrics snapshot, copied into cfg.Server.Backup.Dest.
+// agent's bbolt store and, on the central server, its CA and a VictoriaMetrics snapshot, copied into cfg.Server.Backup.Dest.
 // Off-host copies are the operator's mount or rsync target.
 package backup
 
@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"time"
 
 	"github.com/tb12as/kurogane/internal/api"
@@ -25,6 +26,12 @@ import (
 )
 
 const backupLayout = "kurogane-20060102-150405"
+
+// caFiles is the central CA. Without it every agent must enroll again after a restore.
+var caFiles = []string{"ca/ca.crt", "ca/ca.key"}
+
+// dataFiles are the files a backup can hold, relative to its directory.
+var dataFiles = append([]string{"kurogane.db", "agent.db"}, caFiles...)
 
 // Options selects what to back up; nil stores are skipped.
 type Options struct {
@@ -123,7 +130,19 @@ func Run(ctx context.Context, o Options) (string, Manifest, error) {
 			return fail(fmt.Errorf("bbolt copy: %w", err))
 		}
 	}
-	for _, f := range []string{"kurogane.db", "agent.db"} {
+	for _, f := range caFiles {
+		src := filepath.Join(o.Cfg.DataDir, f)
+		if _, err := os.Stat(src); errors.Is(err, os.ErrNotExist) {
+			continue // an agent has no CA
+		}
+		if err := os.MkdirAll(filepath.Join(tmp, "ca"), 0o700); err != nil {
+			return fail(err)
+		}
+		if err := copyFile(src, filepath.Join(tmp, f)); err != nil {
+			return fail(fmt.Errorf("copy central CA: %w", err))
+		}
+	}
+	for _, f := range dataFiles {
 		p := filepath.Join(tmp, f)
 		if _, err := os.Stat(p); err != nil {
 			continue
@@ -221,7 +240,7 @@ func checkManifest(dir string, m *Manifest) bool {
 		return false
 	}
 	for file, sum := range m.Files {
-		if file != "kurogane.db" && file != "agent.db" {
+		if !slices.Contains(dataFiles, file) {
 			return false
 		}
 		if hash, err := hex.DecodeString(sum); err != nil || len(hash) != sha256.Size {
@@ -261,6 +280,7 @@ type RestoreOpts struct {
 	MetaDB  string // sqlite path
 	AgentDB string // bbolt path
 	VMDir   string // VictoriaMetrics storageDataPath
+	CADir   string // central CA directory (data_dir/ca)
 }
 
 // Restore replaces the databases with the backup in dir. Existing files are kept as *.pre-restore-<ts>.
@@ -305,7 +325,17 @@ func Restore(dir string, o RestoreOpts) ([]string, error) {
 		files = append(files, replacement{dst: dst, staged: staged})
 		return size, nil
 	}
-	for _, db := range []struct{ name, dst string }{{"kurogane.db", o.MetaDB}, {"agent.db", o.AgentDB}} {
+	dsts := []struct{ name, dst string }{{"kurogane.db", o.MetaDB}, {"agent.db", o.AgentDB}}
+	for _, f := range caFiles {
+		if _, ok := m.Files[f]; !ok || o.CADir == "" {
+			continue
+		}
+		if err := os.MkdirAll(o.CADir, 0o700); err != nil {
+			return nil, err
+		}
+		dsts = append(dsts, struct{ name, dst string }{f, filepath.Join(o.CADir, filepath.Base(f))})
+	}
+	for _, db := range dsts {
 		if _, ok := m.Files[db.name]; !ok || db.dst == "" {
 			continue
 		}

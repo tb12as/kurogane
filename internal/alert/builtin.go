@@ -111,18 +111,27 @@ func (e *Engine) synthetic(s *collector.Snapshot, now time.Time) []collector.Sam
 	add := func(m string, l map[string]string, v float64) {
 		out = append(out, collector.Sample{Metric: m, Labels: l, TS: ts, Value: v})
 	}
-	add("net.rx_baseline_ratio", nil, e.ratio(s, "net.rx_bps_total", now))
-	add("net.tx_baseline_ratio", nil, e.ratio(s, "net.tx_bps_total", now))
-	add("net.new_conns_ratio", nil, e.ratio(s, "net.new_conns_ps", now))
-	anom := 0.0
-	for m := range floors {
-		if x, ok := s.Value(m, nil); ok {
-			if _, bad := e.anomalous(m, x, now); bad {
-				anom = 1
-			}
+	// nothing is derived from a missing input: 0 would read as "back to normal" and resolve an alert
+	for _, m := range [][2]string{{"net.rx_baseline_ratio", "net.rx_bps_total"},
+		{"net.tx_baseline_ratio", "net.tx_bps_total"}, {"net.new_conns_ratio", "net.new_conns_ps"}} {
+		if x, ok := s.Value(m[1], nil); ok {
+			add(m[0], nil, e.ratio(m[1], x, now))
 		}
 	}
-	add("net.anomaly", nil, anom)
+	anom, all := 0.0, true
+	for m := range floors {
+		x, ok := s.Value(m, nil)
+		if !ok {
+			all = false
+			continue
+		}
+		if _, bad := e.anomalous(m, x, now); bad {
+			anom = 1
+		}
+	}
+	if all || anom > 0 {
+		add("net.anomaly", nil, anom)
+	}
 	if now.Sub(e.projAt) >= time.Hour && e.d.Store != nil {
 		e.projAt = now
 		e.proj = projectDisks(e.d.Store, now)
@@ -135,9 +144,8 @@ func (e *Engine) synthetic(s *collector.Snapshot, now time.Time) []collector.Sam
 
 // ratio is value / expected for the same hour-of-week once 7 days are learned; before that the absolute
 // floor stands in as the static threshold. Below the floor the ratio is 0 so idle servers never alert.
-func (e *Engine) ratio(s *collector.Snapshot, m string, now time.Time) float64 {
-	x, ok := s.Value(m, nil)
-	if !ok || x < floors[m] {
+func (e *Engine) ratio(m string, x float64, now time.Time) float64 {
+	if x < floors[m] {
 		return 0
 	}
 	b := e.base[m]

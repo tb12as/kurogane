@@ -3,6 +3,7 @@ package alert
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -19,6 +20,7 @@ import (
 	"github.com/tb12as/kurogane/internal/db"
 	"github.com/tb12as/kurogane/internal/executor"
 	"github.com/tb12as/kurogane/internal/firewall"
+	"github.com/tb12as/kurogane/internal/notify"
 	"github.com/tb12as/kurogane/internal/store"
 )
 
@@ -637,5 +639,139 @@ func TestRetryPreservesIncidentOrder(t *testing.T) {
 	}
 	if s.msgs[1]["state"] != "resolved" {
 		t.Errorf("delivery order: %v then %v", s.msgs[0]["state"], s.msgs[1]["state"])
+	}
+}
+
+func diskSnap(v float64, failed ...string) *collector.Snapshot {
+	s := &collector.Snapshot{FailedCollectors: failed}
+	if v > 0 {
+		s.Samples = []collector.Sample{{Metric: "disk.used_pct", Labels: map[string]string{"mount": "/x"}, Value: v}}
+	}
+	return s
+}
+
+func isOpen(e *Engine, rule string) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	for _, ev := range e.open {
+		if ev.RuleID == rule {
+			return true
+		}
+	}
+	return false
+}
+
+func TestDisabledOrDeletedRuleClosesAlert(t *testing.T) {
+	e, _, _ := setup(t, nil)
+	ctx := t.Context()
+	other := db.AlertEvent{ID: "a1", RuleID: "gone", ServerID: "s2", Fingerprint: "s2:web|gone|", State: "firing",
+		Severity: "warning"}
+	e.open[other.Fingerprint] = other // stored by the central server for an agent
+	for _, del := range []bool{false, true} {
+		r := db.AlertRule{ID: "zz", Name: "zz", Expr: "disk.used_pct > 90", Severity: "warning", Enabled: true}
+		must := func(err error) {
+			t.Helper()
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		must(e.d.DB.UpsertRule(ctx, r))
+		must(e.Reload(ctx))
+		e.Eval(ctx, diskSnap(95))
+		if !isOpen(e, "zz") {
+			t.Fatal("not firing")
+		}
+		if del {
+			must(e.d.DB.DeleteRule(ctx, r.ID))
+		} else {
+			r.Enabled = false
+			must(e.d.DB.UpsertRule(ctx, r))
+		}
+		must(e.Reload(ctx))
+		e.Eval(ctx, diskSnap(95))
+		if isOpen(e, "zz") {
+			t.Fatalf("still open, deleted=%v", del)
+		}
+	}
+	if !isOpen(e, "gone") {
+		t.Fatal("closed an alert of another server")
+	}
+}
+
+func TestFailedCollectorDoesNotResolve(t *testing.T) {
+	e, _, _ := setup(t, func(c *config.Config) { c.Alerts.Thresholds = map[string]float64{"high_traffic": 0.5} })
+	ctx := t.Context()
+	e.Eval(ctx, diskSnap(95))
+	e.Eval(ctx, diskSnap(0, "disk"))
+	if !isOpen(e, "disk_full") {
+		t.Fatal("resolved by a failed collector")
+	}
+	e.Eval(ctx, diskSnap(0, "nginx"))
+	if isOpen(e, "disk_full") {
+		t.Fatal("an unrelated failure must not keep it open")
+	}
+
+	// new_conns_ratio comes from conn, anomaly also needs net: half an answer is not "back to normal"
+	surge := snap("net.new_conns_ps", 1e6, "net.rx_bps_total", 0.0, "net.tx_bps_total", 0.0)
+	e.Eval(ctx, surge)
+	if !isOpen(e, "conn_surge") {
+		t.Fatal("conn_surge not firing")
+	}
+	calm := snap("net.new_conns_ps", 0.0)
+	calm.FailedCollectors = []string{"net"}
+	e.Eval(ctx, calm)
+	if !isOpen(e, "conn_surge") {
+		t.Fatal("resolved without the net collector")
+	}
+	e.Eval(ctx, snap("net.new_conns_ps", 0.0, "net.rx_bps_total", 0.0, "net.tx_bps_total", 0.0))
+	if isOpen(e, "conn_surge") {
+		t.Fatal("not resolved")
+	}
+}
+
+func TestPendingRestartsWhenSeriesReturns(t *testing.T) {
+	e, _, now := setup(t, nil)
+	ctx := t.Context()
+	high, none := snap("cpu.total_pct", 95.0), snap()
+	e.Eval(ctx, high)
+	*now = now.Add(time.Minute)
+	e.Eval(ctx, none)
+	*now = now.Add(time.Hour)
+	e.Eval(ctx, high)
+	if isOpen(e, "high_cpu") {
+		t.Fatal("fired without holding for 5m")
+	}
+	*now = now.Add(6 * time.Minute)
+	e.Eval(ctx, high)
+	if !isOpen(e, "high_cpu") {
+		t.Fatal("not firing")
+	}
+}
+
+type countSink struct {
+	n   int
+	err error
+}
+
+func (c *countSink) Send(context.Context, notify.Alert) error { c.n++; return c.err }
+
+func TestDeadChannelTriedOncePerFlush(t *testing.T) {
+	dead, ok := &countSink{err: errors.New("timeout")}, &countSink{}
+	e, _, now := setup(t, nil)
+	e.notif = map[string]notify.Notifier{"dead": dead, "ok": ok}
+	for _, id := range []string{"1", "2", "3"} {
+		e.Enqueue(t.Context(), []string{"dead", "ok"}, notify.Alert{ID: id})
+	}
+	e.Flush(t.Context())
+	if dead.n != 1 || ok.n != 3 {
+		t.Fatalf("dead %d, ok %d", dead.n, ok.n)
+	}
+	// alert 1 waits for its backoff; the others still get their turn
+	dead.err = nil
+	e.Flush(t.Context())
+	*now = now.Add(3 * time.Second)
+	e.Flush(t.Context())
+	if dead.n != 4 {
+		t.Fatalf("dead %d", dead.n)
 	}
 }

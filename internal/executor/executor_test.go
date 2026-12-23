@@ -7,8 +7,11 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/tb12as/kurogane/internal/hostfs"
 )
@@ -244,5 +247,97 @@ func TestRemoteGlob(t *testing.T) {
 	}
 	if g := r.Glob("/nope/*"); len(g) != 0 {
 		t.Fatalf("missing: %v", g)
+	}
+}
+
+// a link planted at a temp file name must not redirect root's write, and the temp file must not stay behind
+func TestWriteFileIgnoresPlantedTemp(t *testing.T) {
+	dir := t.TempDir()
+	old := hostfs.Root
+	hostfs.Root = dir
+	defer func() { hostfs.Root = old }()
+	ssh := filepath.Join(dir, "home/eve/.ssh")
+	victim := filepath.Join(dir, "victim")
+	if err := errors.Join(os.MkdirAll(ssh, 0o700), os.WriteFile(victim, []byte("root"), 0o600),
+		os.Symlink(victim, filepath.Join(ssh, "authorized_keys.krgn-tmp")),
+		os.WriteFile(filepath.Join(ssh, "authorized_keys"), []byte("old"), 0o600)); err != nil {
+		t.Fatal(err)
+	}
+	if err := (Local{}).WriteFile("/home/eve/.ssh/authorized_keys", []byte("new"), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(victim); string(b) != "root" {
+		t.Fatalf("victim overwritten: %q", b)
+	}
+	st, err := os.Lstat(filepath.Join(ssh, "authorized_keys"))
+	if b, _ := os.ReadFile(filepath.Join(ssh, "authorized_keys")); err != nil || string(b) != "new" ||
+		st.Mode() != 0o640 {
+		t.Fatal(string(b), st, err)
+	}
+	if ents, _ := os.ReadDir(ssh); len(ents) != 2 {
+		t.Fatalf("temp file left behind: %v", ents)
+	}
+}
+
+// the path check and the operation are separate steps: a directory swapped for a link in between must not help
+func TestHomeOpsCannotLeaveHome(t *testing.T) {
+	dir := t.TempDir()
+	old := hostfs.Root
+	hostfs.Root = dir
+	defer func() { hostfs.Root = old }()
+	if err := errors.Join(os.MkdirAll(filepath.Join(dir, "home/eve"), 0o755), os.MkdirAll(filepath.Join(dir, "etc"), 0o755),
+		os.Symlink("../../etc", filepath.Join(dir, "home/eve/.ssh"))); err != nil {
+		t.Fatal(err)
+	}
+	if d, err := parentDir("/home/eve/.ssh/authorized_keys"); err == nil {
+		d.Close()
+		t.Fatal("opened a directory outside the home")
+	}
+	if err := mkdirAll("/home/eve/.ssh/x", 0o755); err == nil {
+		t.Fatal("created a directory outside the home")
+	}
+}
+
+func TestReadFileRegularOnly(t *testing.T) {
+	dir := t.TempDir()
+	old := hostfs.Root
+	hostfs.Root = dir
+	defer func() { hostfs.Root = old }()
+	if err := syscall.Mkfifo(filepath.Join(dir, "fifo"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	big, err := os.Create(filepath.Join(dir, "big"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := errors.Join(big.Truncate(maxRead+1), big.Close()); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{"/fifo", "/", "/big"} {
+		done := make(chan error, 1)
+		go func() { _, err := Local{}.ReadFile(p); done <- err }()
+		select {
+		case err := <-done:
+			if err == nil {
+				t.Fatalf("%s was read", p)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("reading %s blocks", p)
+		}
+	}
+}
+
+func TestPkgAllowlist(t *testing.T) {
+	pkg := func(a ...string) []string { return append(slices.Clone(PkgArgs), a...) }
+	for _, a := range [][]string{pkg("apt-get", "install", "-y", "auditd"), pkg("dnf", "-y", "upgrade", "--security")} {
+		if err := Allowed("systemd-run", a); err != nil {
+			t.Fatalf("%v denied: %v", a, err)
+		}
+	}
+	for _, a := range [][]string{pkg(), pkg("apt-get"), pkg("sh", "-c", "id"), pkg("apt-get", "purge", "x"),
+		pkg("--uid=0", "apt-get", "install"), {PkgArgs[0], "apt-get", "install"}} {
+		if err := Allowed("systemd-run", a); err == nil {
+			t.Fatalf("%v allowed", a)
+		}
 	}
 }
