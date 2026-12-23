@@ -16,6 +16,7 @@ import (
 	"github.com/tb12as/kurogane/internal/api"
 	"github.com/tb12as/kurogane/internal/audit"
 	"github.com/tb12as/kurogane/internal/auth"
+	"github.com/tb12as/kurogane/internal/config"
 	"github.com/tb12as/kurogane/internal/db"
 	"github.com/tb12as/kurogane/internal/store"
 	"golang.org/x/crypto/ssh"
@@ -159,7 +160,7 @@ func (c *Central) deleteServer(r *http.Request) (any, error) {
 	return nil, nil
 }
 
-// parseTime accepts RFC 3339, unix seconds or a duration back from now ("6h").
+// parseTime accepts RFC 3339, unix seconds or a duration back from now ("6h", "7d").
 func parseTime(v string, def time.Time) (time.Time, error) {
 	if v == "" {
 		return def, nil
@@ -170,10 +171,10 @@ func parseTime(v string, def time.Time) (time.Time, error) {
 	if n, err := strconv.ParseInt(v, 10, 64); err == nil {
 		return time.Unix(n, 0), nil
 	}
-	if d, err := time.ParseDuration(v); err == nil {
+	if d, err := config.ParseDuration(v); err == nil {
 		return time.Now().Add(-d), nil
 	}
-	return def, api.Errf(http.StatusBadRequest, "invalid time %q: use RFC 3339, unix seconds or a duration like 6h", v)
+	return def, api.Errf(http.StatusBadRequest, "invalid time %q: use RFC 3339, unix seconds or a duration like 6h or 7d", v)
 }
 
 var nameRe = regexp.MustCompile(`^[A-Za-z0-9_.:]+$`)

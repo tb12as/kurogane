@@ -2,6 +2,7 @@ package checks
 
 import (
 	"context"
+	"slices"
 	"strings"
 )
 
@@ -10,7 +11,7 @@ func ntpState(ctx context.Context, e *Env) (bool, bool, string, error) {
 	out, err := e.Ex.Run(ctx, "timedatectl", "show")
 	if err == nil && len(out) > 0 {
 		kv := grepKV(string(out), "NTP", "NTPSynchronized")
-		return contains(kv, "NTPSynchronized=yes"), contains(kv, "NTP=yes"), "timedatectl: " + strings.Join(kv, ", "), nil
+		return slices.Contains(kv, "NTPSynchronized=yes"), slices.Contains(kv, "NTP=yes"), "timedatectl: " + strings.Join(kv, ", "), nil
 	}
 	out, err2 := e.Ex.Run(ctx, "chronyc", "tracking")
 	if err2 == nil && len(out) > 0 {
@@ -36,7 +37,7 @@ func grepKV(s string, keys ...string) []string {
 	var out []string
 	for _, l := range strings.Split(s, "\n") {
 		k, _, _ := strings.Cut(l, "=")
-		if contains(keys, k) {
+		if slices.Contains(keys, k) {
 			out = append(out, l)
 		}
 	}

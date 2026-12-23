@@ -168,21 +168,12 @@ func (s *Server) listAudit(r *http.Request) (any, error) {
 	q := r.URL.Query()
 	lim, _ := strconv.Atoi(q.Get("limit"))
 	off, _ := strconv.Atoi(q.Get("offset"))
-	f := db.AuditFilter{Actor: q.Get("actor"), Action: q.Get("action"), Limit: lim, Offset: off}
-	if d := q.Get("since"); d != "" {
-		if dur, err := time.ParseDuration(d); err == nil {
-			f.Since = time.Now().Add(-dur)
-		}
+	period, err := eventFilter(q)
+	if err != nil {
+		return nil, err
 	}
-	f.ServerID = q.Get("server")
-	if q.Has("from") || q.Has("to") {
-		period, err := eventFilter(q)
-		if err != nil {
-			return nil, err
-		}
-		f.Since, f.Until = period.Since, period.Until
-	}
-	return s.DB.ListAudit(r.Context(), f)
+	return s.DB.ListAudit(r.Context(), db.AuditFilter{ServerID: q.Get("server"), Actor: q.Get("actor"),
+		Action: q.Get("action"), Since: period.Since, Until: period.Until, Limit: lim, Offset: off})
 }
 
 func (s *Server) createUser(r *http.Request) (any, error) {

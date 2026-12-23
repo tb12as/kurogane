@@ -58,16 +58,18 @@ func discordBody(a Alert) any {
 	}}}
 }
 
+// telegramBody shortens the parts before adding tags: Telegram rejects broken HTML and counts 4096 characters
+// without markup.
 func telegramBody(chatID string, a Alert) any {
-	text := "<b>" + html.EscapeString(Header(a)) + "</b>"
-	if b := Body(a); b != "" {
+	text := "<b>" + html.EscapeString(trunc(Header(a), 256)) + "</b>"
+	if b := trunc(Body(a), 3500); b != "" {
 		text += "\n" + html.EscapeString(b)
 	}
 	text += "\n<i>" + html.EscapeString(Footer(a)) + "</i>"
 	for _, l := range links(a) {
 		text += "\n<a href=\"" + html.EscapeString(l[1]) + "\">" + l[0] + "</a>"
 	}
-	return obj{"chat_id": chatID, "text": trunc(text, 4096), "parse_mode": "HTML", "disable_web_page_preview": true}
+	return obj{"chat_id": chatID, "text": text, "parse_mode": "HTML", "disable_web_page_preview": true}
 }
 
 // pagerdutyBody is an Events API v2 trigger/resolve; dedup_key is the alert id.

@@ -47,6 +47,9 @@ import (
 // TokenTTL is the enrollment token lifetime (§11.1).
 const TokenTTL = time.Hour
 
+// OpTTL is how long a queued op waits for its server; an older one no longer reflects what the admin wants.
+const OpTTL = 7 * 24 * time.Hour
+
 // maxVMBuf caps buffered import data while VictoriaMetrics is down (oldest dropped).
 const maxVMBuf = 64 << 20
 
@@ -209,6 +212,9 @@ func (c *Central) Run(ctx context.Context) error {
 			slog.Warn("audit prune", "err", err)
 		}
 		_ = c.DB.PruneSessions(ctx, time.Now())
+		if err := c.expireOps(ctx); err != nil {
+			slog.Warn("fleet op expiry", "err", err)
+		}
 	})
 	if s := c.Cfg.Server.Backup.Schedule; s != "" {
 		cr := cron.New()
@@ -236,9 +242,14 @@ func (c *Central) backup(ctx context.Context) {
 	if err != nil {
 		slog.Error("nightly backup failed", "err", err)
 		c.Audit.Record(ctx, "backup.failed", "", nil, err.Error())
+		if ctx.Err() == nil { // a shutdown is not a broken backup
+			c.raise(ctx, db.AlertEvent{RuleID: "backup_failed", ServerID: "central", Fingerprint: "backup_failed",
+				Severity: "critical", Summary: "Nightly backup failed: " + secret.Redact(err.Error())}, true)
+		}
 		return
 	}
 	c.Audit.Record(ctx, "backup.create", dir, nil, nil)
+	c.resolve(ctx, "backup_failed", "Nightly backup completed")
 }
 
 func (c *Central) every(ctx context.Context, d time.Duration, f func(context.Context)) {

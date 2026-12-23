@@ -233,7 +233,7 @@ checks:
 | `alerts.channels` | list | `[]` | Delivery channels (see below). Channels added in the UI or with `krgn alert channels add` are stored in the database and used as well. |
 | `alerts.rules` | list | `[]` | Custom rules (see below). |
 | `alerts.weekly_channel` | string | empty | Existing non-paging channel for the Monday 09:00 report, in server local time. Empty disables scheduling. |
-| `alerts.repeat_interval` | duration | `30m` | Reminder interval for an alert that is still firing. `updates_pending`, `cert_expiring` and `cert_stale_served` always remind daily. |
+| `alerts.repeat_interval` | duration | `30m` | Reminder interval for an alert that is still firing. `updates_pending`, `cert_expiring`, `cert_stale_served` and `central_unreachable` always remind daily. |
 | `alerts.rate_limit` | int | `20` | Maximum messages per minute per channel. `0` disables the limit. |
 | `alerts.thresholds` | map | `{}` | Overrides the threshold of a built-in rule, keyed by rule ID (for example `high_cpu: 80`). |
 | `alerts.disable_builtin` | list | `[]` | Built-in rule IDs to disable. |
@@ -352,8 +352,10 @@ from one client IP to the same method and path in the last minute) and `http_pat
 method and path from all clients in the last minute). The two HTTP rules need `collector.nginx_log`. Other built-in
 rules that can be disabled with `alerts.disable_builtin`: `oom_kill`, `service_down`, `updates_pending`,
 `cert_stale_served`, `redis_persistence_failing`, `redis_replication_broken`, `ssh_bruteforce`, `ssh_login`,
-`ssh_config_changed`, `ssh_rolled_back`, `hardening_drift`, `agent_offline`, `web_config_invalid` and
-`site_change_rolled_back`.
+`ssh_config_changed`, `ssh_rolled_back`, `hardening_drift`, `agent_offline`, `backup_failed`,
+`central_unreachable`, `web_config_invalid` and `site_change_rolled_back`. To disable `agent_offline`
+or `backup_failed`, edit the configuration of the central server. To disable `central_unreachable`, edit the
+configuration of the agent.
 
 Threshold edits made in the UI are kept across restarts unless `alerts.thresholds` sets the same rule.
 
@@ -492,6 +494,10 @@ Agent side of a fleet. Leave this section out for a standalone server.
 | `central.enrollment_token` | string | empty | One-time token from `krgn server token create`. Only needed for the first connection; the token embeds a pin of the central CA. To enroll a server name again, create the token with `--name`. |
 | `central.ca_file` | path | empty | PEM CA certificate of the central server. When set, it replaces the pin in the token. |
 
+After 5 minutes without a working connection, the agent raises `central_unreachable` and sends it to its own
+alert channels, not those of the central server. The message includes the last connection error. The alert resolves
+after the agent has stayed connected for 30 seconds.
+
 ## `server`
 
 Central server only (`kurogane server run`). The central server also reads `tls`, `alerts.channels`,
@@ -527,6 +533,10 @@ VictoriaMetrics, which stores fleet metrics.
 A central backup contains `kurogane.db`, the certificate authority in `ca/` and the VictoriaMetrics snapshot. Restrict
 access to it, because `ca/ca.key` can sign agent certificates. A backup never contains the file named by `secret_key`.
 Store a copy of that file separately and put it back before starting a restored server.
+
+If the scheduled backup fails, the central server raises `backup_failed` with the error. It sends a reminder after each
+further failure, unless you acknowledge the alert, and resolves it when a scheduled backup completes. A manual
+`krgn backup` neither raises nor resolves this alert.
 
 **Check backups** and `krgn doctor` inspect this directory only. They check the manifest, file names,
 checksum format and presence of the listed files or snapshot directory. They do not recompute checksums

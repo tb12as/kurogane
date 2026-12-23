@@ -76,33 +76,50 @@ func (c *Central) CheckOffline(ctx context.Context) {
 			continue
 		}
 		_ = c.DB.TouchServer(ctx, s.ID, s.LastSeen, "offline")
-		fp := "agent_offline:" + s.ID
-		if _, err := c.DB.OpenEvent(ctx, fp); err == nil {
-			continue
-		}
-		ev := db.AlertEvent{ID: db.NewID(), RuleID: "agent_offline", ServerID: s.ID, Fingerprint: fp, State: "firing",
-			Severity: "critical", StartedAt: now, LastSentAt: now,
-			Summary: fmt.Sprintf("Agent offline: no heartbeat from %s for %s", s.Name, now.Sub(s.LastSeen).Round(time.Second))}
-		if err := c.DB.SaveEvent(ctx, ev); err != nil {
-			slog.Error("save offline alert", "err", err)
-			continue
-		}
 		c.audit(ctx, s.ID, "fleet.agent_offline", s.Name, nil)
-		c.route(ctx, s.ID, ev)
+		c.raise(ctx, db.AlertEvent{RuleID: "agent_offline", ServerID: s.ID, Fingerprint: "agent_offline:" + s.ID,
+			Severity: "critical", Summary: fmt.Sprintf("Agent offline: no heartbeat from %s for %s", s.Name,
+				now.Sub(s.LastSeen).Round(time.Second))}, false)
 	}
 }
 
-func (c *Central) resolveOffline(ctx context.Context, s db.Server) {
-	ev, err := c.DB.OpenEvent(ctx, "agent_offline:"+s.ID)
+// raise opens an alert found by the central server itself. If it is already open, remind sends it again
+// unless someone acknowledged it.
+func (c *Central) raise(ctx context.Context, ev db.AlertEvent, remind bool) {
+	if r, err := c.DB.GetRule(ctx, ev.RuleID); err == nil && !r.Enabled {
+		return
+	}
+	now, state := time.Now(), "firing"
+	if open, err := c.DB.OpenEvent(ctx, ev.Fingerprint); err == nil {
+		if !remind || open.State == "acknowledged" {
+			return
+		}
+		open.Summary, state = ev.Summary, "reminder"
+		ev = open
+	} else {
+		ev.ID, ev.State, ev.StartedAt = db.NewID(), state, now
+	}
+	ev.LastSentAt = now
+	if err := c.DB.SaveEvent(ctx, ev); err != nil {
+		slog.Error("save alert", "rule", ev.RuleID, "err", err)
+		return
+	}
+	ev.State = state
+	c.route(ctx, ev.ServerID, ev)
+}
+
+// resolve closes the open alert with this fingerprint, if any.
+func (c *Central) resolve(ctx context.Context, fp, summary string) {
+	ev, err := c.DB.OpenEvent(ctx, fp)
 	if err != nil {
 		return
 	}
 	ev.State, ev.ResolvedAt, ev.LastSentAt = "resolved", time.Now(), time.Now()
-	ev.Summary = "Agent back online: " + s.Name
+	ev.Summary = summary
 	if err := c.DB.SaveEvent(ctx, ev); err != nil {
 		return
 	}
-	c.route(ctx, s.ID, ev)
+	c.route(ctx, ev.ServerID, ev)
 }
 
 // Channels resolves alert routing for a server. alerts.routing keys: a severity ("critical"), "rule:<id>",

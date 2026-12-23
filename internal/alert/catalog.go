@@ -2,6 +2,7 @@ package alert
 
 import (
 	"fmt"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -400,7 +401,7 @@ func CheckMetrics(expr string) error {
 				return
 			}
 			for k := range x.labels {
-				if !containsStr(d.Labels, k) {
+				if !slices.Contains(d.Labels, k) {
 					want := "it has no labels"
 					if len(d.Labels) > 0 {
 						want = "use " + strings.Join(d.Labels, " or ")
@@ -416,15 +417,6 @@ func CheckMetrics(expr string) error {
 	}
 	walk(n)
 	return bad
-}
-
-func containsStr(ss []string, s string) bool {
-	for _, x := range ss {
-		if x == s {
-			return true
-		}
-	}
-	return false
 }
 
 // suggest returns ", did you mean X?" for the closest catalog name, if one is close enough.

@@ -220,6 +220,14 @@ func TestAuthAndCore(t *testing.T) {
 	s.do("POST", "/api/v1/telemetry/first-dashboard", s.admin, nil, 200)
 	s.do("POST", "/api/v1/auth/logout", "", nil, 200)
 
+	s.do("GET", "/api/v1/audit?since=soon", s.admin, nil, 400)
+	old := db.AuditEntry{Actor: "x", Action: "old.entry", TS: time.Now().AddDate(0, 0, -10)}
+	if err := s.srv.DB.AppendAudit(t.Context(), old); err != nil {
+		t.Fatal(err)
+	}
+	if b := s.do("GET", "/api/v1/audit?since=7d", s.admin, nil, 200); strings.Contains(string(b), "old.entry") {
+		t.Fatal("since=7d returned an entry from 10 days ago")
+	}
 	b = s.do("GET", "/api/v1/audit?since=1h", s.admin, nil, 200)
 	es := decode[[]db.AuditEntry](t, b)
 	actions := map[string]bool{}

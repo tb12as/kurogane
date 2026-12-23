@@ -179,6 +179,9 @@ func (f *fleetSrv) Connect(st grpc.BidiStreamingServer[pb.AgentMessage, pb.Centr
 type stream = grpc.BidiStreamingServer[pb.AgentMessage, pb.CentralMessage]
 
 func (c *Central) deliver(ctx context.Context, id string, st stream, sent map[string]bool) error {
+	if err := c.expireOps(ctx); err != nil {
+		return err
+	}
 	ops, err := c.DB.PendingOps(ctx, id)
 	if err != nil {
 		return err
@@ -202,6 +205,10 @@ func (c *Central) deliver(ctx context.Context, id string, st stream, sent map[st
 		sent[op.ID] = true
 	}
 	return nil
+}
+
+func (c *Central) expireOps(ctx context.Context) error {
+	return c.DB.ExpireOps(ctx, time.Now().Add(-OpTTL), "expired: the server did not confirm it within 7 days, queue it again")
 }
 
 // op payloads stored in fleet_ops.
@@ -273,7 +280,7 @@ func (c *Central) handle(ctx context.Context, id, name string, m *pb.AgentMessag
 			slog.Error("server upsert", "err", err)
 		}
 		if was == "offline" {
-			c.resolveOffline(ctx, srv)
+			c.resolve(ctx, "agent_offline:"+srv.ID, "Agent back online: "+srv.Name)
 		}
 	case *pb.AgentMessage_Heartbeat:
 		c.touch(ctx, id, now)
@@ -319,7 +326,7 @@ func (c *Central) touch(ctx context.Context, id string, now time.Time) {
 	}
 	_ = c.DB.TouchServer(ctx, id, now, "online")
 	if srv.Status == "offline" {
-		c.resolveOffline(ctx, srv)
+		c.resolve(ctx, "agent_offline:"+srv.ID, "Agent back online: "+srv.Name)
 	}
 }
 
@@ -363,18 +370,9 @@ func (c *Central) samples(id, name string, s *pb.Samples) {
 }
 
 func (c *Central) opResult(ctx context.Context, id string, r *pb.OpResult) {
-	ops, err := c.DB.PendingOps(ctx, id)
-	if err != nil {
-		return
-	}
-	var op *db.FleetOp
-	for i := range ops {
-		if ops[i].ID == r.OpId {
-			op = &ops[i]
-		}
-	}
-	if op == nil {
-		return // not this server's op, or already finished
+	op, err := c.DB.GetOp(ctx, r.OpId)
+	if err != nil || op.ServerID != id || op.Status == "done" {
+		return // a late result still counts for an expired op
 	}
 	st, res := "done", r.Result
 	if !r.Ok {

@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net"
 	"os"
+	"strings"
 	"sync"
 
 	"github.com/tb12as/kurogane/internal/hostfs"
@@ -113,23 +114,10 @@ func (r *Remote) call(q req) ([]byte, error) {
 	if q.Op == "run" {
 		return p.Data, &RunError{Cmd: q.Cmd, Err: errors.New(p.Err), Stderr: p.Stderr}
 	}
-	if p.Err == os.ErrNotExist.Error() || containsNotExist(p.Err) {
+	if p.Err == os.ErrNotExist.Error() || strings.Contains(p.Err, "no such file or directory") {
 		return nil, &os.PathError{Op: q.Op, Path: q.Path, Err: os.ErrNotExist}
 	}
 	return nil, errors.New(p.Err)
-}
-
-func containsNotExist(s string) bool {
-	return len(s) > 0 && (contains(s, "no such file or directory"))
-}
-
-func contains(s, sub string) bool {
-	for i := 0; i+len(sub) <= len(s); i++ {
-		if s[i:i+len(sub)] == sub {
-			return true
-		}
-	}
-	return false
 }
 
 func (r *Remote) ReadFile(p string) ([]byte, error) { return r.call(req{Op: "read", Path: p}) }

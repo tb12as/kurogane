@@ -4,13 +4,16 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"html"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf16"
 
 	"github.com/tb12as/kurogane/internal/config"
 	"github.com/tb12as/kurogane/internal/secret"
@@ -235,5 +238,20 @@ func TestSummaryRendering(t *testing.T) {
 			!strings.Contains(string(raw), "Total: 3") {
 			t.Fatalf("%s: %s, %v", name, raw, err)
 		}
+	}
+}
+
+func TestTelegramLongTextKeepsValidHTML(t *testing.T) {
+	a := sample()
+	a.Text, a.DashboardURL = strings.Repeat("<&>", 5000), "https://dash.example.com/"
+	text := telegramBody("1", a).(obj)["text"].(string)
+	for _, tag := range []string{"b", "i", "a"} {
+		if n := strings.Count(text, "</"+tag+">"); n == 0 || n != strings.Count(text, "<"+tag+">")+strings.Count(text, "<"+tag+" ") {
+			t.Errorf("unbalanced <%s>", tag)
+		}
+	}
+	plain := html.UnescapeString(regexp.MustCompile("<[^>]*>").ReplaceAllString(text, ""))
+	if n := len(utf16.Encode([]rune(plain))); n > 4096 {
+		t.Errorf("%d characters after markup, Telegram allows 4096", n)
 	}
 }

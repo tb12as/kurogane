@@ -115,9 +115,6 @@ func (s *Server) Route(pattern, scope string, h Handler) {
 		if err != nil {
 			status = writeErr(w, err)
 		} else {
-			if method == http.MethodPost && v != nil {
-				status = http.StatusOK
-			}
 			WriteJSON(w, status, v)
 		}
 		if method != http.MethodGet && p != nil && s.Audit != nil {

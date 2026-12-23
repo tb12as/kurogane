@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"sort"
 	"strings"
 
@@ -242,7 +243,7 @@ func SysctlEdit(content string, set map[string]string, del []string) string {
 				done[k] = true
 				continue
 			}
-			if contains(del, k) {
+			if slices.Contains(del, k) {
 				continue
 			}
 		}
@@ -305,15 +306,6 @@ func modeCk(m Meta, e *Env, path string, max os.FileMode) Check {
 }
 
 // ---- small helpers ----
-
-func contains(xs []string, s string) bool {
-	for _, x := range xs {
-		if x == s {
-			return true
-		}
-	}
-	return false
-}
 
 func sortedKeys(m map[string]string) []string {
 	ks := make([]string, 0, len(m))

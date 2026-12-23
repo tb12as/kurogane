@@ -1063,6 +1063,25 @@ func (s *SQLite) queryOps(ctx context.Context, q string, args ...any) ([]FleetOp
 	return out, rows.Err()
 }
 
+func (s *SQLite) GetOp(ctx context.Context, id string) (FleetOp, error) {
+	ops, err := s.queryOps(ctx, "WHERE id=?", id)
+	if err != nil {
+		return FleetOp{}, err
+	}
+	if len(ops) == 0 {
+		return FleetOp{}, ErrNotFound
+	}
+	return ops[0], nil
+}
+
+// ExpireOps fails unfinished ops created before the cutoff. Key removals never expire: they revoke access.
+func (s *SQLite) ExpireOps(ctx context.Context, before time.Time, result string) error {
+	_, err := s.w.ExecContext(ctx, `UPDATE fleet_ops SET status='failed', result=?, done_at=?
+		WHERE status IN ('pending','sent') AND kind<>'remove_key' AND created_at<?`,
+		result, time.Now().Unix(), before.Unix())
+	return err
+}
+
 func (s *SQLite) PendingOps(ctx context.Context, serverID string) ([]FleetOp, error) {
 	return s.queryOps(ctx, "WHERE server_id=? AND status IN ('pending','sent') ORDER BY created_at", serverID)
 }

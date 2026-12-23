@@ -7,7 +7,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/tb12as/kurogane/internal/alert"
 	"github.com/tb12as/kurogane/internal/collector"
+	"github.com/tb12as/kurogane/internal/config"
 	"github.com/tb12as/kurogane/internal/db"
 	"github.com/tb12as/kurogane/internal/pb"
 	"github.com/tb12as/kurogane/internal/sites"
@@ -77,5 +79,24 @@ func TestSitesMsgAndSetSite(t *testing.T) {
 	l.pushSites(true)
 	if len(l.out) != 2 {
 		t.Fatalf("queued %d inventory messages, want 2 (first + forced)", len(l.out))
+	}
+}
+
+func TestCentralUnreachable(t *testing.T) {
+	var got []alert.Event
+	l := &Link{Cfg: &config.Config{}, Fire: func(_ context.Context, ev alert.Event) { got = append(got, ev) }}
+	l.lost(t.Context(), errors.New("refused")) // the outage starts now
+	if len(got) != 0 {
+		t.Fatal("fired before UnreachableAfter")
+	}
+	l.down = time.Now().Add(-UnreachableAfter)
+	l.lost(t.Context(), errors.New("refused"))
+	if len(got) != 1 || got[0].Rule != "central_unreachable" || got[0].Resolve || !strings.Contains(got[0].Text, "refused") {
+		t.Fatal(got)
+	}
+	l.up(t.Context())
+	l.up(t.Context())
+	if len(got) != 2 || !got[1].Resolve || !l.down.IsZero() {
+		t.Fatal(got)
 	}
 }
