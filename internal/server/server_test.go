@@ -509,6 +509,36 @@ func TestRoutingAndFleetAPI(t *testing.T) {
 		}
 		return resp.StatusCode
 	}
+	for _, body := range []string{`{"ids":["s1","s1"],"tags":["a"],"mode":"add"}`, `{"ids":["s1"],"tags":["bad tag"],"mode":"add"}`} {
+		if c := call("POST", "/fleet/tags", body, nil); c != 400 {
+			t.Fatal(c)
+		}
+	}
+	if c := call("POST", "/fleet/tags", `{"ids":["s1","s2"],"tags":["new"],"mode":"add"}`, nil); c != 200 {
+		t.Fatal(c)
+	}
+	if err := e.c.DB.UpdateTags(ctx, []string{"s1", "missing"}, []string{"prod"}, "remove"); err == nil {
+		t.Fatal("partial update")
+	}
+	srv, _ := e.c.DB.GetServer(ctx, "s1")
+	srv.Tags = []string{"agent"}
+	if err := e.c.DB.UpsertServer(ctx, srv); err != nil {
+		t.Fatal(err)
+	}
+	saved, err := e.c.DB.GetServer(ctx, "s1")
+	if err != nil || !saved.TagsManaged || strings.Join(saved.Tags, ",") != "prod,new" {
+		t.Fatal(saved, err)
+	}
+	if c := call("POST", "/fleet/tags", `{"ids":["s1","s2"],"tags":["new"],"mode":"remove"}`, nil); c != 200 {
+		t.Fatal(c)
+	}
+	if c := call("POST", "/fleet/tags", `{"ids":["s1","s2"],"mode":"agent"}`, nil); c != 200 {
+		t.Fatal(c)
+	}
+	saved, err = e.c.DB.GetServer(ctx, "s1")
+	if err != nil || saved.TagsManaged || strings.Join(saved.Tags, ",") != "prod" {
+		t.Fatal(saved, err)
+	}
 	var p db.Person
 	if c := call("POST", "/fleet/people", `{"name":"budi","groups":["devs"]}`, &p); c != 200 {
 		t.Fatal(c)

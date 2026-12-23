@@ -16,7 +16,7 @@ func init() {
 	al := &cobra.Command{Use: "alert", Short: "Alert rules, channels, silences and history"}
 
 	rules := &cobra.Command{Use: "rules", Short: "Manage alert rules"}
-	var id, expr, dur, sev, name string
+	var id, expr, dur, sev, name, runbook string
 	var chans []string
 	var enabled bool
 	ruleFlags := func(c *cobra.Command) {
@@ -24,6 +24,7 @@ func init() {
 		c.Flags().StringVar(&expr, "expr", "", `expression, e.g. "mem.available_pct < 10"`)
 		c.Flags().StringVar(&dur, "for", "", "duration the condition must hold, e.g. 5m")
 		c.Flags().StringVar(&sev, "severity", "", "info | warning | critical")
+		c.Flags().StringVar(&runbook, "runbook", "", "HTTPS runbook URL; pass an empty string to remove")
 		c.Flags().StringVar(&name, "name", "", "human title")
 		c.Flags().StringSliceVar(&chans, "channels", nil, "channel names")
 		c.Flags().BoolVar(&enabled, "enabled", true, "enable the rule")
@@ -39,6 +40,7 @@ func init() {
 		set("for", "for", dur)
 		set("severity", "severity", sev)
 		set("name", "name", name)
+		set("runbook", "runbook", runbook)
 		set("channels", "channels", chans)
 		set("enabled", "enabled", enabled)
 		return b
@@ -49,6 +51,7 @@ func init() {
 			return err
 		}
 		var rs []struct {
+			Runbook  string   `json:"runbook,omitempty"`
 			ID       string   `json:"id"`
 			Expr     string   `json:"expr"`
 			For      int64    `json:"for"`

@@ -51,6 +51,7 @@ type Server struct {
 	UI       fs.FS
 	Version  string
 	Central  bool
+	CertDays func(string) (float64, bool)
 
 	mux *http.ServeMux
 }

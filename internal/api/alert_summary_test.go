@@ -160,13 +160,29 @@ func TestTimelineScope(t *testing.T) {
 func TestWeekly(t *testing.T) {
 	s := newStack(t)
 	s.srv.Cfg.Alerts.WeeklyChannel = "ops"
+	now := time.Now()
+	if err := s.srv.DB.SaveEvent(t.Context(), db.AlertEvent{ID: "current", RuleID: "cpu", Fingerprint: "cpu", State: "resolved", StartedAt: now.Add(-time.Hour), ResolvedAt: now.Add(-50 * time.Minute)}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.srv.DB.UpsertServer(t.Context(), db.Server{ID: "test", Name: "test", Status: "online"}); err != nil {
+		t.Fatal(err)
+	}
+	s.srv.CertDays = func(id string) (float64, bool) { return 12.5, id == "test" }
 	for _, fleet := range []bool{false, true} {
 		s.srv.Central = fleet
 		if err := s.srv.sendWeekly(t.Context()); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if len(*s.sink) != 2 || !strings.Contains((*s.sink)[0]["title"].(string), "Weekly health report") || !strings.Contains((*s.sink)[1]["text"].(string), "Online:") {
+	if len(*s.sink) != 2 {
+		t.Fatal(*s.sink)
+	}
+	for _, part := range []string{"Events vs previous week: +1", "Mean time to resolution: 10m0s", "Soonest certificate expiry: 12.5 days"} {
+		if !strings.Contains((*s.sink)[1]["text"].(string), part) {
+			t.Fatal(*s.sink)
+		}
+	}
+	if !strings.Contains((*s.sink)[0]["title"].(string), "Weekly health report") || !strings.Contains((*s.sink)[1]["text"].(string), "Online:") {
 		t.Fatal(*s.sink)
 	}
 }

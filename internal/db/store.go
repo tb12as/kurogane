@@ -15,6 +15,7 @@ type Store interface {
 	PruneAudit(ctx context.Context, before time.Time) (int64, error)
 
 	UpsertServer(ctx context.Context, s Server) error
+	UpdateTags(ctx context.Context, ids, tags []string, mode string) error
 	GetServer(ctx context.Context, id string) (Server, error)
 	GetServerByName(ctx context.Context, name string) (Server, error)
 	ListServers(ctx context.Context) ([]Server, error)
@@ -64,9 +65,10 @@ type Store interface {
 	SetEventNoise(ctx context.Context, id string, noise bool) (AlertEvent, error)
 	GetEvent(ctx context.Context, id string) (AlertEvent, error)
 	OpenEvent(ctx context.Context, fingerprint string) (AlertEvent, error)
+	WeeklyStats(ctx context.Context, from, to time.Time) (previous int, meanSeconds float64, err error)
 	ListEvents(ctx context.Context, f EventFilter) ([]AlertEvent, error)
 
-	SaveSilences(ctx context.Context, windows []Silence) error
+	SaveSilences(ctx context.Context, windows []Silence, replace string) error
 	DeleteSilence(ctx context.Context, id string) error
 	ListSilences(ctx context.Context, activeAt time.Time) ([]Silence, error)
 

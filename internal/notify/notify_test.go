@@ -43,6 +43,10 @@ func capture(t *testing.T, code int) (*httptest.Server, *map[string]any, *string
 
 func TestText(t *testing.T) {
 	a := sample()
+	a.Runbook = "https://example.org/memory"
+	if !strings.Contains(Text(a), "Open runbook: "+a.Runbook) {
+		t.Fatal(Text(a))
+	}
 	txt := Text(a)
 	want := "🔴 CRITICAL · web-01 · RAM almost full\nAvailable memory 4.2% (168 MB of 4 GB) for 6 min\n" +
 		"Top processes: java 2.1 GB, mysqld 1.2 GB, node 310 MB\nFiring since " +

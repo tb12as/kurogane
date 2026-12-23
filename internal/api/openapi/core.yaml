@@ -1,4 +1,10 @@
 paths:
+  /containers:
+    get:
+      summary: List Docker containers on this agent when enabled
+      responses:
+        "200": {description: ok, content: {application/json: {schema: {type: array, items: {type: object, properties: {name: {type: string}, image: {type: string}, state: {type: string}, status: {type: string}}}}}}}
+        "404": {description: Docker monitoring disabled}
   /health:
     get:
       summary: Liveness
@@ -106,6 +112,9 @@ components:
     Status:
       type: object
       properties:
+        docker_enabled: {type: boolean}
+        collected_at: {type: string, format: date-time}
+        failed_collectors: {type: array, nullable: true, items: {type: string}}
         server_name: {type: string}
         version: {type: string}
         time: {type: string, format: date-time}

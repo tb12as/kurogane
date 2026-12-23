@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { useDark, useToggle } from '@vueuse/core'
+import { useDark, useEventListener, useToggle } from '@vueuse/core'
 import {
   Activity,
   Bell,
@@ -26,6 +26,14 @@ const dark = useDark()
 const toggleDark = useToggle(dark)
 const density = useDensity()
 const navOpen = ref(false)
+const searching = ref(false)
+useEventListener('keydown', e => {
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k' && !e.repeat) {
+    e.preventDefault()
+    navOpen.value = false
+    searching.value = !searching.value
+  }
+})
 const route = useRoute()
 watch(
   () => route.fullPath,
@@ -60,6 +68,7 @@ onMounted(startStream)
       Skip to content
     </a>
 
+    <LazyCommandPalette v-if="searching" v-model:open="searching" :pages="nav" @theme="toggleDark()" />
     <header class="flex items-center justify-between border-b bg-background px-4 py-3 text-foreground md:hidden">
       <span class="flex items-center gap-2">
         <Logo class="size-7" />
@@ -90,6 +99,9 @@ onMounted(startStream)
           <Logo class="size-8" />
           <span class="font-brand font-medium tracking-[0.2em] uppercase">Kurogane</span>
         </NuxtLink>
+        <Button variant="outline" class="justify-between" aria-keyshortcuts="Control+k Meta+k" @click="searching = true">
+          Search <kbd class="text-xs text-muted-foreground">Ctrl K</kbd>
+        </Button>
         <nav aria-label="Main" class="flex flex-col gap-0.5">
           <NuxtLink
             v-for="n in nav"

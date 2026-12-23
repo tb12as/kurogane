@@ -35,7 +35,7 @@ const option = computed(() => {
   const ink = dark.value ? '#a3a09c' : '#5e5d5b'
   const grid = dark.value ? '#232326' : '#efeae4'
   // shortcut: more than 8 series (many mounts/ifaces) keep the first 8, upgrade to "Other" folding if fleets need it
-  const lines = props.lines.slice(0, 8)
+  const lines = props.lines.slice(0, props.lines.some(l => l.comparison) ? 16 : 8)
   return {
     aria: { enabled: true, label: { description: `${props.title} over time` } },
     color: dark.value ? PAL.dark : PAL.light,
@@ -89,7 +89,7 @@ const option = computed(() => {
       type: 'line',
       data: l.data,
       showSymbol: false,
-      lineStyle: { width: 2 },
+      lineStyle: { width: 2, type: l.comparison ? 'dashed' : 'solid' },
       sampling: 'lttb',
     })),
   }

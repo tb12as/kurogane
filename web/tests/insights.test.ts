@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { backtest, forecast, timeline } from '../app/lib/insights.ts'
+import { changedChecks, dataGaps, backtest, forecast, timeline } from '../app/lib/insights.ts'
 import type { AlertEvent, AuditEntry, Series } from '../app/types/models.ts'
 
 test('backtesting isolates labels, resets across gaps and counts only firing minutes', () => {
@@ -33,4 +33,16 @@ test('timeline sorts mixed records and excludes events outside the half-open win
   const rows = timeline([event], [entry], 1000, 4000)
   assert.deepEqual(rows.map(r => r.time), [1000, 2000, 3000])
   assert.equal(rows[1]?.text, 'ops site.toggle shop')
+})
+
+test('gaps include missing edges but tolerate one missed interval', () => {
+  assert.deepEqual(dataGaps([[30, 1, 1], [50, 1, 1], [90, 1, 1]], 0, 130, 10), [[0, 30], [50, 90], [90, 130]])
+  assert.deepEqual(dataGaps([], 0, 130, 10), [[0, 130]])
+})
+
+test('regressions and fixes require two comparable results', () => {
+  const check = (check_id: string, status: string) => ({ check_id, status })
+  assert.deepEqual(changedChecks([check('a', 'pass'), check('b', 'fail'), check('c', 'ignored')],
+    [check('b', 'pass'), check('a', 'fail'), check('c', 'fail'), check('d', 'fail')]),
+    [check('b', 'pass'), check('a', 'fail')])
 })

@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"time"
 )
@@ -82,7 +83,7 @@ func scanServer(sc interface{ Scan(...any) error }) (Server, error) {
 	var tags string
 	var ls, ea int64
 	err := sc.Scan(&x.ID, &x.Name, &tags, &x.OS, &x.Kernel, &x.AgentVersion, &ls, &x.CertFingerprint, &ea, &x.Status,
-		&x.Score, &x.Grade)
+		&x.Score, &x.Grade, &x.TagsManaged)
 	unjs(tags, &x.Tags)
 	x.LastSeen, x.EnrolledAt = fromUnix(ls), fromUnix(ea)
 	return x, one(err)
@@ -90,7 +91,7 @@ func scanServer(sc interface{ Scan(...any) error }) (Server, error) {
 
 func (s *SQLite) UpsertServer(ctx context.Context, x Server) error {
 	_, err := s.w.ExecContext(ctx, `INSERT INTO servers(`+serverCols+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)
-		ON CONFLICT(id) DO UPDATE SET name=excluded.name,tags=excluded.tags,os=excluded.os,kernel=excluded.kernel,
+		ON CONFLICT(id) DO UPDATE SET name=excluded.name,tags=CASE WHEN servers.tags_managed THEN servers.tags ELSE excluded.tags END,os=excluded.os,kernel=excluded.kernel,
 		agent_version=excluded.agent_version,last_seen=excluded.last_seen,cert_fingerprint=excluded.cert_fingerprint,
 		enrolled_at=excluded.enrolled_at,status=excluded.status,score=excluded.score,grade=excluded.grade`,
 		x.ID, x.Name, js(nonNil(x.Tags)), x.OS, x.Kernel, x.AgentVersion, unix(x.LastSeen), x.CertFingerprint,
@@ -99,15 +100,15 @@ func (s *SQLite) UpsertServer(ctx context.Context, x Server) error {
 }
 
 func (s *SQLite) GetServer(ctx context.Context, id string) (Server, error) {
-	return scanServer(s.r.QueryRowContext(ctx, "SELECT "+serverCols+" FROM servers WHERE id=?", id))
+	return scanServer(s.r.QueryRowContext(ctx, "SELECT "+serverCols+",tags_managed FROM servers WHERE id=?", id))
 }
 
 func (s *SQLite) GetServerByName(ctx context.Context, name string) (Server, error) {
-	return scanServer(s.r.QueryRowContext(ctx, "SELECT "+serverCols+" FROM servers WHERE name=?", name))
+	return scanServer(s.r.QueryRowContext(ctx, "SELECT "+serverCols+",tags_managed FROM servers WHERE name=?", name))
 }
 
 func (s *SQLite) ListServers(ctx context.Context) ([]Server, error) {
-	rows, err := s.r.QueryContext(ctx, "SELECT "+serverCols+" FROM servers ORDER BY name")
+	rows, err := s.r.QueryContext(ctx, "SELECT "+serverCols+",tags_managed FROM servers ORDER BY name")
 	if err != nil {
 		return nil, err
 	}
@@ -121,6 +122,41 @@ func (s *SQLite) ListServers(ctx context.Context) ([]Server, error) {
 		out = append(out, x)
 	}
 	return out, rows.Err()
+}
+
+func (s *SQLite) UpdateTags(ctx context.Context, ids, tags []string, mode string) error {
+	tx, err := s.w.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for _, id := range ids {
+		var raw string
+		if err := tx.QueryRowContext(ctx, "SELECT tags FROM servers WHERE id=?", id).Scan(&raw); err != nil {
+			return one(err)
+		}
+		var current []string
+		if err := json.Unmarshal([]byte(raw), &current); err != nil {
+			return err
+		}
+		switch mode {
+		case "add":
+			for _, tag := range tags {
+				if !slices.Contains(current, tag) {
+					current = append(current, tag)
+				}
+			}
+		case "remove":
+			current = slices.DeleteFunc(current, func(t string) bool { return slices.Contains(tags, t) })
+		case "agent":
+		default:
+			return errors.New("invalid tag operation")
+		}
+		if _, err := tx.ExecContext(ctx, "UPDATE servers SET tags=?,tags_managed=? WHERE id=?", js(nonNil(current)), mode != "agent", id); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 func (s *SQLite) TouchServer(ctx context.Context, id string, at time.Time, status string) error {
@@ -594,10 +630,10 @@ func (s *SQLite) ListIgnores(ctx context.Context, serverID string) ([]Ignore, er
 // ---- alert rules / events / silences / channels ----
 
 func (s *SQLite) UpsertRule(ctx context.Context, r AlertRule) error {
-	_, err := s.w.ExecContext(ctx, `INSERT INTO alert_rules(id,name,expr,for_s,severity,channels,enabled,tags,builtin)
-		VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,expr=excluded.expr,for_s=excluded.for_s,
-		severity=excluded.severity,channels=excluded.channels,enabled=excluded.enabled,tags=excluded.tags,builtin=excluded.builtin`,
-		r.ID, r.Name, r.Expr, int64(r.For/time.Second), r.Severity, js(nonNil(r.Channels)), r.Enabled, js(nonNil(r.Tags)), r.Builtin)
+	_, err := s.w.ExecContext(ctx, `INSERT INTO alert_rules(id,name,expr,for_s,severity,channels,enabled,tags,builtin,runbook)
+		VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,expr=excluded.expr,for_s=excluded.for_s,
+		severity=excluded.severity,channels=excluded.channels,enabled=excluded.enabled,tags=excluded.tags,builtin=excluded.builtin,runbook=excluded.runbook`,
+		r.ID, r.Name, r.Expr, int64(r.For/time.Second), r.Severity, js(nonNil(r.Channels)), r.Enabled, js(nonNil(r.Tags)), r.Builtin, r.Runbook)
 	return err
 }
 
@@ -605,14 +641,14 @@ func scanRule(sc interface{ Scan(...any) error }) (AlertRule, error) {
 	var r AlertRule
 	var f int64
 	var ch, tags string
-	err := sc.Scan(&r.ID, &r.Name, &r.Expr, &f, &r.Severity, &ch, &r.Enabled, &tags, &r.Builtin)
+	err := sc.Scan(&r.ID, &r.Name, &r.Expr, &f, &r.Severity, &ch, &r.Enabled, &tags, &r.Builtin, &r.Runbook)
 	r.For = time.Duration(f) * time.Second
 	unjs(ch, &r.Channels)
 	unjs(tags, &r.Tags)
 	return r, one(err)
 }
 
-const ruleCols = "id,name,expr,for_s,severity,channels,enabled,tags,builtin"
+const ruleCols = "id,name,expr,for_s,severity,channels,enabled,tags,builtin,runbook"
 
 func (s *SQLite) GetRule(ctx context.Context, id string) (AlertRule, error) {
 	return scanRule(s.r.QueryRowContext(ctx, "SELECT "+ruleCols+" FROM alert_rules WHERE id=?", id))
@@ -684,6 +720,13 @@ func (s *SQLite) OpenEvent(ctx context.Context, fp string) (AlertEvent, error) {
 		" FROM alert_events WHERE fingerprint=? AND state!='resolved' ORDER BY started_at DESC LIMIT 1", fp))
 }
 
+func (s *SQLite) WeeklyStats(ctx context.Context, from, to time.Time) (previous int, meanSeconds float64, err error) {
+	err = s.r.QueryRowContext(ctx, `SELECT COUNT(CASE WHEN started_at < ? THEN 1 END),
+		COALESCE(AVG(CASE WHEN started_at >= ? AND state='resolved' AND resolved_at >= started_at AND resolved_at <= ? THEN resolved_at-started_at END),-1)
+		FROM alert_events WHERE started_at >= ? AND started_at < ?`, unix(from), unix(from), unix(to), unix(from.Add(-7*24*time.Hour)), unix(to)).Scan(&previous, &meanSeconds)
+	return
+}
+
 func (s *SQLite) ListEvents(ctx context.Context, f EventFilter) ([]AlertEvent, error) {
 	q, args := "SELECT "+eventCols+" FROM alert_events WHERE started_at >= ?", []any{unix(f.Since)}
 	if !f.ActiveOrResolvedSince.IsZero() {
@@ -731,16 +774,29 @@ func (s *SQLite) ListEvents(ctx context.Context, f EventFilter) ([]AlertEvent, e
 	return out, rows.Err()
 }
 
-func (s *SQLite) SaveSilences(ctx context.Context, windows []Silence) error {
+func (s *SQLite) SaveSilences(ctx context.Context, windows []Silence, replace string) error {
 	tx, err := s.w.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
+	if replace != "" {
+		res, err := tx.ExecContext(ctx, "DELETE FROM silences WHERE series_id=? AND ends_at>?", replace, time.Now().Unix())
+		if err != nil {
+			return err
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if n == 0 {
+			return ErrNotFound
+		}
+	}
 	for _, x := range windows {
-		_, err = tx.ExecContext(ctx, `INSERT INTO silences(id,matcher,starts_at,ends_at,created_by,reason) VALUES(?,?,?,?,?,?)
+		_, err = tx.ExecContext(ctx, `INSERT INTO silences(id,matcher,starts_at,ends_at,created_by,reason,series_id) VALUES(?,?,?,?,?,?,?)
 		ON CONFLICT(id) DO UPDATE SET matcher=excluded.matcher,starts_at=excluded.starts_at,ends_at=excluded.ends_at,reason=excluded.reason`,
-			x.ID, js(x.Matcher), unix(x.StartsAt), unix(x.EndsAt), x.CreatedBy, x.Reason)
+			x.ID, js(x.Matcher), unix(x.StartsAt), unix(x.EndsAt), x.CreatedBy, x.Reason, x.SeriesID)
 		if err != nil {
 			return err
 		}
@@ -755,7 +811,7 @@ func (s *SQLite) DeleteSilence(ctx context.Context, id string) error {
 
 // ListSilences returns silences active at t, or all when t is zero.
 func (s *SQLite) ListSilences(ctx context.Context, t time.Time) ([]Silence, error) {
-	q, args := "SELECT id,matcher,starts_at,ends_at,created_by,reason FROM silences", []any{}
+	q, args := "SELECT id,matcher,starts_at,ends_at,created_by,reason,series_id FROM silences", []any{}
 	if !t.IsZero() {
 		q += " WHERE starts_at <= ? AND ends_at > ?"
 		args = append(args, t.Unix(), t.Unix())
@@ -770,7 +826,7 @@ func (s *SQLite) ListSilences(ctx context.Context, t time.Time) ([]Silence, erro
 		var x Silence
 		var m string
 		var a, b int64
-		if err := rows.Scan(&x.ID, &m, &a, &b, &x.CreatedBy, &x.Reason); err != nil {
+		if err := rows.Scan(&x.ID, &m, &a, &b, &x.CreatedBy, &x.Reason, &x.SeriesID); err != nil {
 			return nil, err
 		}
 		unjs(m, &x.Matcher)

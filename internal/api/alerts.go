@@ -21,6 +21,7 @@ func init() { Register((*Server).alertRoutes) }
 
 // ruleReq is AlertRule with a human duration ("5m").
 type ruleReq struct {
+	Runbook  *string  `json:"runbook"`
 	ID       string   `json:"id"`
 	Name     string   `json:"name"`
 	Expr     string   `json:"expr"`
@@ -32,6 +33,9 @@ type ruleReq struct {
 }
 
 func (q ruleReq) apply(r *db.AlertRule) error {
+	if q.Runbook != nil {
+		r.Runbook = *q.Runbook
+	}
 	if q.Name != "" {
 		r.Name = q.Name
 	}
@@ -170,6 +174,7 @@ func (s *Server) alertRoutes() {
 	s.Route("POST /alerts/silences", auth.ScopeAdmin, func(r *http.Request) (any, error) {
 		var q struct {
 			db.Matcher
+			Replace  string    `json:"replace_series"`
 			Weeks    *int      `json:"weeks"`
 			Timezone string    `json:"timezone"`
 			For      string    `json:"for"`
@@ -180,7 +185,7 @@ func (s *Server) alertRoutes() {
 		if err := Decode(r, &q); err != nil {
 			return nil, err
 		}
-		sl := db.Silence{Matcher: q.Matcher, StartsAt: q.StartsAt, EndsAt: q.EndsAt, Reason: q.Reason,
+		sl := db.Silence{SeriesID: q.Replace, Matcher: q.Matcher, StartsAt: q.StartsAt, EndsAt: q.EndsAt, Reason: q.Reason,
 			CreatedBy: PrincipalFrom(r).Actor}
 		if sl.StartsAt.IsZero() {
 			sl.StartsAt = time.Now()
@@ -200,8 +205,20 @@ func (s *Server) alertRoutes() {
 		if err != nil {
 			return nil, Errf(http.StatusBadRequest, "%s", err.Error())
 		}
-		s.Audit.Record(r.Context(), "alert.silence.create", sl.ID, nil, map[string]any{"window": sl, "weeks": weeks, "timezone": q.Timezone})
+		action := "alert.silence.create"
+		if q.Replace != "" {
+			action = "alert.silence.replace"
+		}
+		s.Audit.Record(r.Context(), action, sl.ID, q.Replace, map[string]any{"window": sl, "weeks": weeks, "timezone": q.Timezone})
 		return sl, nil
+	})
+	s.Route("DELETE /alerts/silences/series/{id}", auth.ScopeAdmin, func(r *http.Request) (any, error) {
+		id := r.PathValue("id")
+		if err := s.DB.SaveSilences(r.Context(), nil, id); err != nil {
+			return nil, err
+		}
+		s.Audit.Record(r.Context(), "alert.silence.cancel", id, nil, nil)
+		return map[string]bool{"ok": true}, nil
 	})
 	s.Route("DELETE /alerts/silences/{id}", auth.ScopeAdmin, func(r *http.Request) (any, error) {
 		s.Audit.Record(r.Context(), "alert.silence.delete", r.PathValue("id"), nil, nil)
