@@ -26,6 +26,14 @@ func (s *SQLite) AppendAudit(ctx context.Context, e AuditEntry) error {
 func (s *SQLite) ListAudit(ctx context.Context, f AuditFilter) ([]AuditEntry, error) {
 	q := `SELECT id,actor,action,target,before,after,ts,source_ip,server_id FROM audit WHERE ts >= ?`
 	args := []any{unix(f.Since)}
+	if f.ServerID != "" {
+		q += " AND server_id = ?"
+		args = append(args, f.ServerID)
+	}
+	if !f.Until.IsZero() {
+		q += " AND ts < ?"
+		args = append(args, f.Until.Unix())
+	}
 	if f.Actor != "" {
 		q += " AND actor = ?"
 		args = append(args, f.Actor)
@@ -655,10 +663,15 @@ func (s *SQLite) SaveEvent(ctx context.Context, e AlertEvent) error {
 	_, err := s.w.ExecContext(ctx, `INSERT INTO alert_events(`+eventCols+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 		ON CONFLICT(id) DO UPDATE SET state=excluded.state,severity=excluded.severity,summary=excluded.summary,
 		acked_at=excluded.acked_at,acked_by=excluded.acked_by,resolved_at=excluded.resolved_at,
-		last_sent_at=excluded.last_sent_at,noise=excluded.noise,payload=excluded.payload`,
+		last_sent_at=excluded.last_sent_at,payload=excluded.payload`,
 		e.ID, e.RuleID, e.ServerID, e.Fingerprint, e.State, e.Severity, e.Summary, unix(e.StartedAt), unix(e.AckedAt),
 		e.AckedBy, unix(e.ResolvedAt), unix(e.LastSentAt), e.Noise, string(e.Payload))
 	return err
+}
+
+// operator feedback is independent of state updates from stale collector snapshots
+func (s *SQLite) SetEventNoise(ctx context.Context, id string, noise bool) (AlertEvent, error) {
+	return scanEvent(s.w.QueryRowContext(ctx, "UPDATE alert_events SET noise=? WHERE id=? RETURNING "+eventCols, noise, id))
 }
 
 func (s *SQLite) GetEvent(ctx context.Context, id string) (AlertEvent, error) {
@@ -718,11 +731,21 @@ func (s *SQLite) ListEvents(ctx context.Context, f EventFilter) ([]AlertEvent, e
 	return out, rows.Err()
 }
 
-func (s *SQLite) SaveSilence(ctx context.Context, x Silence) error {
-	_, err := s.w.ExecContext(ctx, `INSERT INTO silences(id,matcher,starts_at,ends_at,created_by,reason) VALUES(?,?,?,?,?,?)
+func (s *SQLite) SaveSilences(ctx context.Context, windows []Silence) error {
+	tx, err := s.w.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for _, x := range windows {
+		_, err = tx.ExecContext(ctx, `INSERT INTO silences(id,matcher,starts_at,ends_at,created_by,reason) VALUES(?,?,?,?,?,?)
 		ON CONFLICT(id) DO UPDATE SET matcher=excluded.matcher,starts_at=excluded.starts_at,ends_at=excluded.ends_at,reason=excluded.reason`,
-		x.ID, js(x.Matcher), unix(x.StartsAt), unix(x.EndsAt), x.CreatedBy, x.Reason)
-	return err
+			x.ID, js(x.Matcher), unix(x.StartsAt), unix(x.EndsAt), x.CreatedBy, x.Reason)
+		if err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 func (s *SQLite) DeleteSilence(ctx context.Context, id string) error {

@@ -104,6 +104,27 @@ request. Uninstall leaves the sshd drop-in and applied hardening fixes in place.
 The CLI is a thin client over the REST API (`/api/v1`, spec at `/api/v1/openapi.yaml`). As root on the agent host it
 uses the local admin token in `/var/lib/kurogane/cli.token`; elsewhere pass `--api` and `--token`.
 
+## Investigating incidents
+
+- **Overview** shows collection errors and lag from the last snapshot. On a central server, **Compare
+  configurations** compares the reported operating system, kernel, agent, tags, web server configuration
+  status and hardening grade against a selected server.
+- **Hardening → Score history** shows the latest 60 scans and highlights declines.
+- **Alerts → Events** shows noise counts and percentages by rule. Administrators can mark or undo feedback
+  and open the corresponding rule. For a single stored metric on an agent, the rule builder can estimate
+  incidents from seven days of one-minute averages. It treats series separately and resets on missing minutes.
+  This estimate does not replay raw spikes, silences, notification routing or escalation.
+- Open an event to inspect the hour around its start, or select **Incident timeline** on a server chart.
+  The timeline combines alerts that started in the interval, their state changes and audit records. It loads
+  at most 200 entries per source, marks the last 20 matching times on charts and exports a Markdown report.
+  The report includes operator names and audit targets. Review it before sharing.
+- **Capacity and website uptime** requests seven days of hourly history on demand. It projects disk, RAM
+  and capped Redis memory utilization only with at least 120 recent observations and a linear fit of R² ≥ 0.7.
+  The projection assumes the observed growth continues. Website percentages average recorded hourly values,
+  not missing periods. The central server samples at hourly intervals and may miss short outages.
+
+Website probes and weekly reports are disabled by default. See [configuration](docs/configuration.md#collectorwebsites).
+
 ## SSH changes roll back unless you confirm them
 
 `ssh config set` validates the candidate with `sshd -t`, backs up the current config, applies it as a
@@ -187,6 +208,7 @@ Change supported thresholds with `alerts.thresholds` or in the UI; see [configur
 | `conn_flood` | Connection flood from one client | One IP holds > 200 inbound ESTABLISHED or SYN_RECV connections. | - | warning |
 | `http_ip_path_burst` | One client hammering a URL | One client IP requests the same method and path > 30 times in the sliding last minute. Requires `collector.nginx_log`. | - | warning |
 | `http_path_burst` | URL request burst | One method and path receives > 300 requests from all clients in the sliding last minute. Requires `collector.nginx_log`. | - | warning |
+| `website_down` | Website unavailable | A configured HTTP check reports failure. | 1 min | critical |
 | `service_down` | Service down | A monitored service has active status < 1. | - | critical |
 | `updates_pending` | Reboot required / security updates pending | > 0 pending security updates or a required reboot. | - | info |
 | `cert_expiring` | TLS certificate expiring | Certificate validity remaining < 14 days. | - | warning |

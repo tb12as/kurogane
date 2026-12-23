@@ -21,6 +21,14 @@ function openRule(r?: AlertRule) {
   refreshMetrics() // fresh "Now:" values in the builder
   open.value = true
 }
+const route = useRoute()
+watch([data, () => route.query.edit], ([rules, id]) => {
+  if (!id || !admin.value || !rules) return
+  const rule = rules.find(r => r.id === id)
+  if (rule) openRule(rule)
+  navigateTo({ query: { tab: 'rules' } }, { replace: true })
+}, { immediate: true })
+
 async function toggle(r: AlertRule) {
   const msg = r.enabled ? 'Rule disabled' : 'Rule enabled'
   await run(() => api.put(`/alerts/rules/${encodeURIComponent(r.id)}`, { enabled: !r.enabled }), msg)

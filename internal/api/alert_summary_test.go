@@ -141,6 +141,36 @@ func TestEventSummaryRoutes(t *testing.T) {
 	s.do("GET", path+"?since=1h", s.read, nil, 200)
 }
 
+func TestTimelineScope(t *testing.T) {
+	s := newStack(t)
+	start := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	for i, id := range []string{"other", "web", "web"} {
+		if err := s.srv.DB.AppendAudit(t.Context(), db.AuditEntry{ServerID: id, Action: "change", TS: start.Add(time.Duration(i) * time.Minute)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	path := "/api/v1/audit?server=web&from=2026-01-01T00:00:00Z&to=2026-01-01T00:02:00Z"
+	entries := decode[[]db.AuditEntry](t, s.do("GET", path, s.read, nil, 200))
+	if len(entries) != 1 || entries[0].ServerID != "web" || !entries[0].TS.Equal(start.Add(time.Minute)) {
+		t.Fatal(entries)
+	}
+	s.do("GET", "/api/v1/audit?from=bad", s.read, nil, 400)
+}
+
+func TestWeekly(t *testing.T) {
+	s := newStack(t)
+	s.srv.Cfg.Alerts.WeeklyChannel = "ops"
+	for _, fleet := range []bool{false, true} {
+		s.srv.Central = fleet
+		if err := s.srv.sendWeekly(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(*s.sink) != 2 || !strings.Contains((*s.sink)[0]["title"].(string), "Weekly health report") || !strings.Contains((*s.sink)[1]["text"].(string), "Online:") {
+		t.Fatal(*s.sink)
+	}
+}
+
 func TestEventSummaryRead(t *testing.T) {
 	d, err := db.Open(t.TempDir() + "/summary.db")
 	if err != nil {

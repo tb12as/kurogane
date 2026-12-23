@@ -7,13 +7,15 @@ const { data, pending, error, refresh } = useAsyncData('alerts.silences', async 
 )
 
 const open = ref(false)
-const f = reactive({ server: '', rule: '', tag: '', mode: 'duration', duration: '1h', start: '', end: '', reason: '' })
+const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone
+const f = reactive({ weeks: 1, server: '', rule: '', tag: '', mode: 'duration', duration: '1h', start: '', end: '', reason: '' })
 const local = (d: Date) => new Date(d.getTime() - d.getTimezoneOffset() * 6e4).toISOString().slice(0, 16)
 
 function openNew(q: Record<string, unknown> = {}) {
   const s = (k: string) => (typeof q[k] === 'string' ? (q[k] as string) : '')
   const now = new Date()
   Object.assign(f, {
+    weeks: 1,
     server: s('server'),
     rule: s('rule'),
     tag: s('tag'),
@@ -41,7 +43,7 @@ async function save() {
   err.value = ''
   if (!f.server && !f.rule && !f.tag)
     return void (err.value = 'Set at least one of server, rule or tag, otherwise every alert is silenced.')
-  const body: Record<string, string> = { server: f.server, rule: f.rule, tag: f.tag, reason: f.reason }
+  const body: Record<string, string | number> = { server: f.server, rule: f.rule, tag: f.tag, reason: f.reason }
   if (f.mode === 'duration') {
     if (!parseDur(f.duration)) return void (err.value = 'Duration must look like 30m, 2h or 1d.')
     body.for = f.duration
@@ -51,6 +53,8 @@ async function save() {
     if (!(ends > starts)) return void (err.value = 'End must be after start.')
     body.starts_at = starts.toISOString()
     body.ends_at = ends.toISOString()
+    body.weeks = f.weeks
+    body.timezone = timezone
   }
   if ((await run(() => api.post('/alerts/silences', body), 'Silence created')) === undefined) return
   open.value = false
@@ -158,6 +162,11 @@ const activeNow = (s: Silence) =>
             <div class="space-y-1">
               <Label for="s-end">End</Label>
               <Input id="s-end" v-model="f.end" type="datetime-local" />
+            </div>
+            <div class="col-span-full space-y-1">
+              <Label for="s-weeks">Weekly occurrences including the first ({{ timezone }})</Label>
+              <Input id="s-weeks" v-model.number="f.weeks" type="number" min="1" max="12" required class="w-24" />
+              <p class="text-xs text-muted-foreground">Creates up to 12 individually removable windows at the same local start time.</p>
             </div>
           </TabsContent>
         </Tabs>

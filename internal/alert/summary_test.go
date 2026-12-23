@@ -29,8 +29,8 @@ func TestSummarize(t *testing.T) {
 	}
 	if !reflect.DeepEqual(s.BySeverity, map[string]int{"critical": 1, "warning": 2, "info": 1}) ||
 		!reflect.DeepEqual(s.ByState, map[string]int{"firing": 1, "acknowledged": 1, "resolved": 2}) ||
-		!reflect.DeepEqual(s.ByRule, []SummaryCount{{"b", 2}, {"a", 1}, {"c", 1}}) ||
-		!reflect.DeepEqual(s.ByServer, []SummaryCount{{"a", 2}, {"b", 1}, {"c", 1}}) {
+		!reflect.DeepEqual(s.ByRule, []SummaryCount{{"b", 2, 1}, {"a", 1, 0}, {"c", 1, 0}}) ||
+		!reflect.DeepEqual(s.ByServer, []SummaryCount{{"a", 2, 0}, {"b", 1, 1}, {"c", 1, 0}}) {
 		t.Fatalf("counts or ordering: %+v", s)
 	}
 	a := SummaryAlert(s, "https://dashboard.example/")

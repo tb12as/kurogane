@@ -77,10 +77,10 @@ func (s *Server) eventSummary(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	for _, rule := range summary.ByRule {
-		row("rule", rule.Key, rule.Count)
+		row("rule", rule.Key, int(rule.Count))
 	}
 	for _, server := range summary.ByServer {
-		row("server", server.Key, server.Count)
+		row("server", server.Key, int(server.Count))
 	}
 	cw.Flush()
 }

@@ -169,6 +169,8 @@ var catalog = []MetricDef{
 	def("sys.pending_updates", "System", "Pending updates", "count", "All updates not installed yet, from apt or dnf.").p(0, 10, 50, 100),
 
 	// Services
+	def("website.up", "Websites", "Website health", "bool", "1 when the configured HTTP status and optional text match. Checked every minute.").l("site").states("up", "down"),
+	def("website.latency_ms", "Websites", "Website response time", "ms", "HTTP probe duration, including connection setup.").l("site"),
 	def("service.active", "Services", "Service", "bool", "1 when the systemd unit is active. "+srcSystemd).l("unit").states("running", "not running"),
 	def("http.rps", "Services", "HTTP requests per second", "per_s", "Requests per second from the nginx access log tail (collector.nginx_log).").p(10, 100, 500, 1000),
 	def("http.4xx_ps", "Services", "HTTP 4xx per second", "per_s", "Client error responses per second from the nginx access log tail.").p(1, 10, 50, 100),

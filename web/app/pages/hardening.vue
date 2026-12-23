@@ -225,10 +225,12 @@ async function unignore(i: Ignore) {
   <Tabs v-model="tab">
     <TabsList>
       <TabsTrigger value="results">Results</TabsTrigger>
+      <TabsTrigger value="scores">Score history</TabsTrigger>
       <TabsTrigger value="fixes">Fix history</TabsTrigger>
       <TabsTrigger value="ignores">Ignored checks</TabsTrigger>
     </TabsList>
 
+    <TabsContent value="scores"><LazyScoreHistory :scan-id="scan?.id" /></TabsContent>
     <TabsContent value="results" class="space-y-3">
       <div v-if="scan" class="grid grid-cols-2 gap-2 sm:flex sm:flex-wrap sm:items-end">
         <Input v-model="f.q" placeholder="Search checks" aria-label="Search checks" class="col-span-2 sm:w-56" />

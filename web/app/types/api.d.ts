@@ -671,6 +671,9 @@ export interface paths {
                         /** Format: date-time */
                         starts_at?: string;
                         tag?: string;
+                        /** @description IANA time zone for weekly repetitions */
+                        timezone?: string;
+                        weeks?: number;
                     };
                 };
             };
@@ -739,6 +742,9 @@ export interface paths {
         get: {
             parameters: {
                 query?: {
+                    server?: string;
+                    from?: string;
+                    to?: string;
                     /** @description Go duration, e.g. 24h */
                     since?: string;
                     actor?: string;
@@ -4791,6 +4797,7 @@ export interface components {
             /** @description TLS certificates from the latest scan */
             certs?: components["schemas"]["Cert"][];
             conns?: components["schemas"]["ConnInfo"];
+            failed_collectors?: string[];
             /** @description collection lag in nanoseconds */
             lag_ns?: number;
             mounts?: components["schemas"]["Mount"][];
@@ -4871,6 +4878,7 @@ export interface components {
         SummaryCount: {
             count: number;
             key: string;
+            noise: number;
         };
         SystemInfo: {
             arch?: string;

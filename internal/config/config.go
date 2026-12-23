@@ -4,6 +4,7 @@ package config
 import (
 	"fmt"
 	"net"
+	"net/url"
 	"os"
 	"reflect"
 	"strconv"
@@ -48,7 +49,15 @@ type TLS struct {
 	AllowRemote bool   `mapstructure:"allow_remote" json:"allow_remote"`
 }
 
+type Website struct {
+	Name     string `mapstructure:"name" json:"name"`
+	URL      string `mapstructure:"url" json:"-"`
+	Status   int    `mapstructure:"status" json:"status"`
+	Contains string `mapstructure:"contains" json:"-"`
+}
+
 type Collector struct {
+	Websites        []Website     `mapstructure:"websites" json:"websites,omitempty"`
 	Interval        time.Duration `mapstructure:"interval" json:"interval"`
 	RetentionRaw    time.Duration `mapstructure:"retention_raw" json:"retention_raw"`
 	RetentionRollup time.Duration `mapstructure:"retention_rollup" json:"retention_rollup"`
@@ -131,6 +140,7 @@ type Ignore struct {
 }
 
 type Alerts struct {
+	WeeklyChannel     string              `mapstructure:"weekly_channel" json:"weekly_channel,omitempty"`
 	Channels          []Channel           `mapstructure:"channels" json:"channels"`
 	Rules             []Rule              `mapstructure:"rules" json:"rules"`
 	RepeatInterval    time.Duration       `mapstructure:"repeat_interval" json:"repeat_interval"`
@@ -246,6 +256,7 @@ func defaults(v *viper.Viper) {
 	v.SetDefault("ssh.ca.max_ttl", "24h")
 	v.SetDefault("ssh.ca.default_ttl", "8h")
 	v.SetDefault("harden.schedule", "0 3 * * *")
+	v.SetDefault("alerts.weekly_channel", "")
 	v.SetDefault("alerts.repeat_interval", "30m")
 	v.SetDefault("alerts.rate_limit", 20)
 	v.SetDefault("alerts.auto_ban.duration", "30m")
@@ -325,6 +336,23 @@ func (c *Config) Validate() error {
 	}
 	if c.Collector.Certs.Enabled && c.Collector.Certs.Interval < time.Minute {
 		return fmt.Errorf("collector.certs.interval %s too short: use at least 1m", c.Collector.Certs.Interval)
+	}
+	if len(c.Collector.Websites) > 8 {
+		return fmt.Errorf("collector.websites: maximum 8 checks per agent")
+	}
+	sites := map[string]bool{}
+	for i, site := range c.Collector.Websites {
+		u, err := url.ParseRequestURI(site.URL)
+		if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || strings.Contains(site.URL, "#") {
+			return fmt.Errorf("collector.websites[%d]: use an HTTP(S) URL without credentials, query or fragment", i)
+		}
+		if site.Name == "" || len(site.Name) > 64 || sites[site.Name] || strings.Trim(site.Name, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-") != "" {
+			return fmt.Errorf("collector.websites[%d]: choose a unique name of 1 to 64 letters, digits, dots, underscores or hyphens", i)
+		}
+		sites[site.Name] = true
+		if site.Status != 0 && (site.Status < 200 || site.Status > 599) || len(site.Contains) > 1024 {
+			return fmt.Errorf("collector.websites[%d]: expected status 200 to 599 and at most 1024 bytes of text", i)
+		}
 	}
 	if c.Collector.Redis.Mode() == "" {
 		return fmt.Errorf("collector.redis.enabled %q: use auto, true or false", c.Collector.Redis.Enabled)

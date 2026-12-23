@@ -44,6 +44,7 @@ export interface Flow {
   cloudflare?: boolean
 }
 export interface Snapshot {
+  failed_collectors?: string[]
   ts: string
   samples: Sample[]
   system: SystemInfo

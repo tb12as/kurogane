@@ -187,10 +187,45 @@ func TestEscalationAndText(t *testing.T) {
 	}
 }
 
+func TestWebsiteAlertAndFeedback(t *testing.T) {
+	e, sink, now := setup(t, func(c *config.Config) {
+		c.Collector.Websites = []config.Website{{Name: "app", URL: "https://example.org"}}
+	})
+	ctx := t.Context()
+	s := snap("website.up", 0.0)
+	s.Samples[0].Labels = map[string]string{"site": "app"}
+	e.Eval(ctx, s)
+	e.Flush(ctx)
+	if sink.n() != 0 {
+		t.Fatal("alerted before duration")
+	}
+	*now = now.Add(time.Minute)
+	e.Eval(ctx, s)
+	e.Flush(ctx)
+	events, err := e.d.DB.ListEvents(ctx, db.EventFilter{RuleID: "website_down"})
+	if err != nil || len(events) != 1 || sink.n() != 1 {
+		t.Fatal(events, err)
+	}
+	id := events[0].ID
+	if _, err = e.MarkNoise(ctx, id, true); err != nil {
+		t.Fatal(err)
+	}
+	s.Samples[0].Value = 1
+	e.Eval(ctx, s)
+	e.Flush(ctx)
+	ev, err := e.d.DB.GetEvent(ctx, id)
+	if err != nil || ev.State != "resolved" || !ev.Noise || sink.n() != 2 {
+		t.Fatal(ev, err)
+	}
+	if ev, err = e.MarkNoise(ctx, id, false); err != nil || ev.Noise {
+		t.Fatal(ev, err)
+	}
+}
+
 func TestSilenceAndRateLimit(t *testing.T) {
 	e, sink, now := setup(t, func(c *config.Config) { c.Alerts.RateLimit = 3 })
 	ctx := context.Background()
-	if _, err := e.Silence(ctx, db.Silence{Matcher: db.Matcher{Rule: "ssh_login"}, EndsAt: now.Add(time.Hour)}); err != nil {
+	if _, err := e.Silence(ctx, db.Silence{Matcher: db.Matcher{Rule: "ssh_login"}, EndsAt: now.Add(time.Hour)}, 1, ""); err != nil {
 		t.Fatal(err)
 	}
 	e.Fire(ctx, Event{Rule: "ssh_login", Once: true, Text: "root from 1.2.3.4"})

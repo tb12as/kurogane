@@ -11,6 +11,19 @@ useHead({ title: 'Server · Kurogane' })
 const ranges = { '1h': '', '6h': '1m', '24h': '5m', '7d': '30m' } as const
 type Range = keyof typeof ranges
 const range = ref<Range>('1h')
+const incident = computed(() => when(String(route.query.incident || ''))?.getTime())
+const timelineOpen = ref(false)
+const capacityOpen = ref(false)
+const markers = shallowRef<number[]>([])
+const period = computed(() => {
+  const focus = incident.value
+  if (focus) return { from: new Date(focus - 1800000).toISOString(), to: new Date(focus + 1800000).toISOString(), step: '1m' }
+  let from: string = range.value
+  if (from === '7d' && !local.value) from = '168h'
+  return { from, step: ranges[range.value] }
+})
+const historyPath = computed(() => local.value ? '/metrics/history' : `/servers/${encodeURIComponent(id.value)}/metrics/history`)
+watch([id, period, timelineOpen], () => { markers.value = [] })
 
 const NAMES = [
   'cpu.total_pct',
@@ -43,15 +56,14 @@ const {
   error,
   refresh,
 } = useAsyncData(
-  () => `hist.${id.value}.${range.value}`,
+  () => `hist.${id.value}.${range.value}.${incident.value || 0}`,
   async () => {
-    const path = local.value ? '/metrics/history' : `/servers/${encodeURIComponent(id.value)}/metrics/history`
-    const r = await api.get(path, { query: { names: NAMES.join(','), from: range.value, step: ranges[range.value] } })
+    const r = await api.get(historyPath.value, { query: { names: NAMES.join(','), ...period.value } })
     return list<Series>(r, 'series')
   },
-  { watch: [range, id] },
+  { watch: [period, id] },
 )
-useIntervalFn(() => refresh(), 30_000)
+useIntervalFn(() => { if (!incident.value) refresh() }, 30_000)
 
 // fleet server: details come from /servers/{id}; local: the live snapshot
 const { data: remote } = useAsyncData(
@@ -205,19 +217,41 @@ async function kill(pid: number) {
         {{ remote.os }} · {{ remote.kernel }} · agent {{ remote.agent_version }} · last seen {{ ago(remote.last_seen) }}
       </p>
     </div>
+    <div class="flex flex-wrap items-center gap-2">
+      <Button
+        v-if="!incident" variant="outline" size="sm" class="aria-expanded:bg-accent"
+        :aria-expanded="timelineOpen" @click="timelineOpen = !timelineOpen"
+      >
+        Incident timeline
+      </Button>
+      <Button
+        variant="outline" size="sm" class="aria-expanded:bg-accent"
+        :aria-expanded="capacityOpen" @click="capacityOpen = !capacityOpen"
+      >
+        Capacity and uptime
+      </Button>
+    </div>
   </div>
 
   <UsageSummary :id="id" />
 
   <div class="flex flex-wrap items-center justify-between gap-3">
     <h2 class="text-lg font-semibold">Metric history</h2>
-    <Tabs v-model="range">
+    <Button v-if="incident" as-child variant="outline" size="sm">
+      <NuxtLink :to="{ query: {} }">Return to live history</NuxtLink>
+    </Button>
+    <Tabs v-else v-model="range">
       <TabsList aria-label="Chart time range">
         <TabsTrigger v-for="(_, r) in ranges" :key="r" :value="r">{{ r }}</TabsTrigger>
       </TabsList>
     </Tabs>
   </div>
 
+  <LazyCapacityReport v-if="capacityOpen" :key="id" :path="historyPath" />
+  <LazyIncidentTimeline
+    v-if="timelineOpen || incident" :key="`${id}.${range}.${incident}`" :server="id" :period="period"
+    :series="hist || []" @markers="markers = $event"
+  />
   <Alert v-if="error" variant="destructive">
     <AlertDescription>{{ errMsg(error) }}</AlertDescription>
   </Alert>
@@ -229,6 +263,7 @@ async function kill(pid: number) {
       :title="c.title"
       :unit="c.unit"
       :lines="c.lines"
+      :markers="markers"
       :loading="pending"
       expandable
       :wide="isWide(c.title)"

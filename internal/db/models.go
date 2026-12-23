@@ -215,11 +215,13 @@ type AuditEntry struct {
 }
 
 type AuditFilter struct {
-	Actor  string
-	Action string
-	Since  time.Time
-	Limit  int
-	Offset int
+	ServerID string
+	Until    time.Time
+	Actor    string
+	Action   string
+	Since    time.Time
+	Limit    int
+	Offset   int
 }
 
 type EventFilter struct {

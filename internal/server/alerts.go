@@ -167,6 +167,9 @@ func (c *Central) route(ctx context.Context, id string, ev db.AlertEvent) {
 	if err != nil {
 		srv = db.Server{ID: id, Name: id}
 	}
+	if ev.State != "resolved" && c.API.Alerts.Silenced(ctx, ev.RuleID, srv.ID, srv.Name, srv.Tags, nil) {
+		return
+	}
 	names := c.Channels(srv, ev.RuleID, ev.Severity)
 	if len(names) == 0 {
 		return

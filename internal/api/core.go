@@ -170,6 +170,14 @@ func (s *Server) listAudit(r *http.Request) (any, error) {
 			f.Since = time.Now().Add(-dur)
 		}
 	}
+	f.ServerID = q.Get("server")
+	if q.Has("from") || q.Has("to") {
+		period, err := eventFilter(q)
+		if err != nil {
+			return nil, err
+		}
+		f.Since, f.Until = period.Since, period.Until
+	}
 	return s.DB.ListAudit(r.Context(), f)
 }
 

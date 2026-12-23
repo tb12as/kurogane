@@ -123,7 +123,7 @@ paths:
       summary: Create a silence / maintenance window (admin)
       requestBody:
         required: true
-        content: {application/json: {schema: {type: object, properties: {server: {type: string}, rule: {type: string}, tag: {type: string}, for: {type: string}, starts_at: {type: string, format: date-time}, ends_at: {type: string, format: date-time}, reason: {type: string}}}}}
+        content: {application/json: {schema: {type: object, properties: {server: {type: string}, rule: {type: string}, tag: {type: string}, weeks: {type: integer, minimum: 1, maximum: 12}, timezone: {type: string, description: IANA time zone for weekly repetitions}, for: {type: string}, starts_at: {type: string, format: date-time}, ends_at: {type: string, format: date-time}, reason: {type: string}}}}}
       responses: {"200": {description: ok, content: {application/json: {schema: {$ref: "#/components/schemas/Silence"}}}}}
   /alerts/silences/{id}:
     delete:
@@ -218,8 +218,8 @@ components:
         by_server: {type: array, items: {$ref: "#/components/schemas/SummaryCount"}}
     SummaryCount:
       type: object
-      required: [key, count]
-      properties: {key: {type: string}, count: {type: integer}}
+      required: [key, count, noise]
+      properties: {key: {type: string}, count: {type: integer}, noise: {type: integer}}
     Silence:
       type: object
       properties: {id: {type: string}, matcher: {type: object, properties: {server: {type: string}, rule: {type: string}, tag: {type: string}}}, starts_at: {type: string, format: date-time}, ends_at: {type: string, format: date-time}, created_by: {type: string}, reason: {type: string}}
