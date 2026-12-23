@@ -3,7 +3,7 @@ package alert
 import (
 	"context"
 	"fmt"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -16,7 +16,8 @@ import (
 // SummaryCount holds the event count for one grouping key.
 type SummaryCount struct {
 	Key   string `json:"key"`
-	Count int    `json:"count"`
+	Count int32  `json:"count"`
+	Noise int32  `json:"noise"`
 }
 
 // EventSummary contains event totals and grouped counts for a period.
@@ -35,8 +36,11 @@ type EventSummary struct {
 // Summarize aggregates the supplied events for the given period.
 func Summarize(evs []db.AlertEvent, from, to time.Time) EventSummary {
 	s := EventSummary{From: from, To: to, Total: len(evs), BySeverity: map[string]int{}, ByState: map[string]int{}}
-	rules, servers := map[string]int{}, map[string]int{}
-	for _, ev := range evs {
+	rules, servers := make(map[string]int, min(48, len(evs))), make(map[string]int, min(24, len(evs)))
+	s.ByRule = make([]SummaryCount, 0, min(48, len(evs)))
+	s.ByServer = make([]SummaryCount, 0, min(24, len(evs)))
+	for i := range evs {
+		ev := &evs[i]
 		if ev.State != "resolved" {
 			s.Open++
 		}
@@ -45,25 +49,35 @@ func Summarize(evs []db.AlertEvent, from, to time.Time) EventSummary {
 		}
 		s.BySeverity[ev.Severity]++
 		s.ByState[ev.State]++
-		rules[ev.RuleID]++
-		servers[ev.ServerID]++
+		increment(&s.ByRule, rules, ev.RuleID, ev.Noise)
+		increment(&s.ByServer, servers, ev.ServerID, ev.Noise)
 	}
-	s.ByRule, s.ByServer = summaryCounts(rules), summaryCounts(servers)
+	sortCounts(s.ByRule)
+	sortCounts(s.ByServer)
 	return s
 }
 
-func summaryCounts(counts map[string]int) []SummaryCount {
-	out := make([]SummaryCount, 0, len(counts))
-	for key, count := range counts {
-		out = append(out, SummaryCount{Key: key, Count: count})
+func increment(groups *[]SummaryCount, index map[string]int, key string, noise bool) {
+	i, ok := index[key]
+	if !ok {
+		i = len(*groups)
+		index[key] = i
+		*groups = append(*groups, SummaryCount{Key: key})
 	}
-	sort.Slice(out, func(i, j int) bool {
-		if out[i].Count != out[j].Count {
-			return out[i].Count > out[j].Count
+	group := &(*groups)[i]
+	group.Count++
+	if noise {
+		group.Noise++
+	}
+}
+
+func sortCounts(out []SummaryCount) {
+	slices.SortFunc(out, func(a, b SummaryCount) int {
+		if a.Count != b.Count {
+			return int(b.Count - a.Count)
 		}
-		return out[i].Key < out[j].Key
+		return strings.Compare(a.Key, b.Key)
 	})
-	return out
 }
 
 // SummaryAlert renders an event summary as a notification.

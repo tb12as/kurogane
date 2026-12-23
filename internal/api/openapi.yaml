@@ -1523,6 +1523,10 @@ components:
                     type: array
                 conns:
                     $ref: '#/components/schemas/ConnInfo'
+                failed_collectors:
+                    items:
+                        type: string
+                    type: array
                 lag_ns:
                     description: collection lag in nanoseconds
                     type: integer
@@ -1691,9 +1695,12 @@ components:
                     type: integer
                 key:
                     type: string
+                noise:
+                    type: integer
             required:
                 - key
                 - count
+                - noise
             type: object
         SystemInfo:
             properties:
@@ -2211,6 +2218,13 @@ paths:
                                     type: string
                                 tag:
                                     type: string
+                                timezone:
+                                    description: IANA time zone for weekly repetitions
+                                    type: string
+                                weeks:
+                                    maximum: 12
+                                    minimum: 1
+                                    type: integer
                             type: object
                 required: true
             responses:
@@ -2236,6 +2250,20 @@ paths:
     /audit:
         get:
             parameters:
+                - in: query
+                  name: server
+                  schema:
+                    type: string
+                - in: query
+                  name: from
+                  schema:
+                    format: date-time
+                    type: string
+                - in: query
+                  name: to
+                  schema:
+                    format: date-time
+                    type: string
                 - description: Go duration, e.g. 24h
                   in: query
                   name: since

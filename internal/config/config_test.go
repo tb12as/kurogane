@@ -46,6 +46,29 @@ alerts:
   repeat_interval: 30m
 `
 
+func TestWebsiteConfig(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "checks.yaml")
+	if err := os.WriteFile(path, []byte("collector:\n  websites:\n    - name: app\n      url: https://example.org/health\nalerts:\n  weekly_channel: ops\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	c, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(c.Collector.Websites) != 1 || c.Collector.Websites[0].URL != "https://example.org/health" || c.Alerts.WeeklyChannel != "ops" {
+		t.Fatal("monitoring options not loaded")
+	}
+	if err := c.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []Website{{Name: "app", URL: "https://example.org/"}, {Name: "x", URL: "file:///etc"}, {Name: "x", URL: "http://user@host/"}, {Name: "x", URL: "https://app/", Status: 900}} {
+		c.Collector.Websites = append(c.Collector.Websites[:1], bad)
+		if c.Validate() == nil {
+			t.Fatalf("accepted %+v", bad)
+		}
+	}
+}
+
 func TestLoadPRDExample(t *testing.T) {
 	p := filepath.Join(t.TempDir(), "c.yaml")
 	os.WriteFile(p, []byte(sample), 0o600)

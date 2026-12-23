@@ -142,6 +142,7 @@ components:
         mounts: {type: array, items: {$ref: "#/components/schemas/Mount"}}
         certs: {type: array, items: {$ref: "#/components/schemas/Cert"}, description: TLS certificates from the latest scan}
         redis: {type: array, items: {$ref: "#/components/schemas/RedisInstance"}, description: monitored Redis instances}
+        failed_collectors: {type: array, items: {type: string}}
         lag_ns: {type: integer, description: collection lag in nanoseconds}
     RedisInstance:
       type: object

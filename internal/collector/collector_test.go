@@ -705,6 +705,9 @@ func TestManager(t *testing.T) {
 	if v, ok := s.Value("cpu.total_pct", nil); !ok || v != 50 {
 		t.Errorf("cpu = %v", v)
 	}
+	if len(s.FailedCollectors) != 1 || s.FailedCollectors[0] != "nginx" {
+		t.Fatal(s.FailedCollectors)
+	}
 	// nginx log missing: logged once a minute, others unaffected
 	if _, ok := m.errAt["nginx"]; !ok {
 		t.Error("nginx error not recorded")

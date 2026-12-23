@@ -37,6 +37,9 @@ paths:
     get:
       summary: Audit log of every change
       parameters:
+        - {name: server, in: query, schema: {type: string}}
+        - {name: from, in: query, schema: {type: string, format: date-time}}
+        - {name: to, in: query, schema: {type: string, format: date-time}}
         - {name: since, in: query, schema: {type: string}, description: "Go duration, e.g. 24h"}
         - {name: actor, in: query, schema: {type: string}}
         - {name: action, in: query, schema: {type: string}, description: prefix match}

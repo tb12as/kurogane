@@ -123,6 +123,9 @@ func (e *Engine) seed(ctx context.Context) error {
 		disabled[id] = true
 	}
 	for _, b := range builtins {
+		if b.id == "website_down" && len(e.d.Cfg.Collector.Websites) == 0 {
+			continue
+		}
 		r := b.rule(cfg.Thresholds)
 		old, err := e.d.DB.GetRule(ctx, r.ID)
 		if err == nil {
@@ -191,6 +194,9 @@ func (e *Engine) Reload(ctx context.Context) error {
 	}
 	rules := map[string]*rule{}
 	for _, r := range rs {
+		if r.Builtin && r.ID == "website_down" && len(e.d.Cfg.Collector.Websites) == 0 {
+			continue
+		}
 		x := &rule{AlertRule: r}
 		if r.Expr != "" {
 			if x.n, err = parse(r.Expr); err != nil {
@@ -475,12 +481,7 @@ func (e *Engine) Ack(ctx context.Context, id, by string) (db.AlertEvent, error) 
 
 // MarkNoise flags an alert as a false positive (success metric: < 5% noise).
 func (e *Engine) MarkNoise(ctx context.Context, id string, noise bool) (db.AlertEvent, error) {
-	ev, err := e.d.DB.GetEvent(ctx, id)
-	if err != nil {
-		return ev, err
-	}
-	ev.Noise = noise
-	return ev, e.d.DB.SaveEvent(ctx, ev)
+	return e.d.DB.SetEventNoise(ctx, id, noise)
 }
 
 // Test sends a test message to a channel directly (bypasses queue, silences and rate limit).
@@ -582,8 +583,8 @@ func (e *Engine) DeleteChannel(ctx context.Context, name string) error {
 	return e.Reload(ctx)
 }
 
-// Silence creates a silence (AL-4).
-func (e *Engine) Silence(ctx context.Context, s db.Silence) (db.Silence, error) {
+// expand weekly maintenance once so notification checks keep using the existing time range query
+func (e *Engine) Silence(ctx context.Context, s db.Silence, weeks int, zone string) (db.Silence, error) {
 	if s.Matcher == (db.Matcher{}) {
 		return s, fmt.Errorf("silence needs at least one of server, rule or tag")
 	}
@@ -596,25 +597,48 @@ func (e *Engine) Silence(ctx context.Context, s db.Silence) (db.Silence, error) 
 	if s.ID == "" {
 		s.ID = db.NewID()
 	}
-	return s, e.d.DB.SaveSilence(ctx, s)
+	if weeks < 1 || weeks > 12 {
+		return s, fmt.Errorf("choose 1 to 12 weekly windows")
+	}
+	windows := []db.Silence{s}
+	if weeks > 1 {
+		loc, err := time.LoadLocation(zone)
+		if zone == "" || zone == "Local" || err != nil {
+			return s, fmt.Errorf("use an IANA time zone for weekly windows")
+		}
+		start := s.StartsAt.In(loc)
+		duration := s.EndsAt.Sub(s.StartsAt)
+		if duration >= 7*24*time.Hour {
+			return s, fmt.Errorf("weekly windows must be shorter than a week")
+		}
+		for i := 1; i < weeks; i++ {
+			next := s
+			next.ID = db.NewID()
+			next.StartsAt = start.AddDate(0, 0, 7*i)
+			if next.StartsAt.Hour() != start.Hour() || next.StartsAt.Minute() != start.Minute() || next.StartsAt.Before(windows[i-1].EndsAt) {
+				return s, fmt.Errorf("weekly windows overlap or cross a missing local start time")
+			}
+			next.EndsAt = next.StartsAt.Add(duration)
+			windows = append(windows, next)
+		}
+	}
+	return s, e.d.DB.SaveSilences(ctx, windows)
 }
 
-// silenced reports whether an alert is muted by an active silence or maintenance window.
-func (e *Engine) silenced(ctx context.Context, r *rule) bool {
+func (e *Engine) Silenced(ctx context.Context, ruleID, serverID, name string, serverTags, ruleTags []string) bool {
 	ss, err := e.d.DB.ListSilences(ctx, e.now())
 	if err != nil || len(ss) == 0 {
 		return false
 	}
-	tags := append(append([]string{}, e.d.Cfg.Tags...), r.Tags...)
 	for _, s := range ss {
 		m := s.Matcher
-		if m.Server != "" && m.Server != e.d.Cfg.ServerName && m.Server != e.d.ServerID {
+		if m.Server != "" && m.Server != name && m.Server != serverID {
 			continue
 		}
-		if m.Rule != "" && m.Rule != r.ID {
+		if m.Rule != "" && m.Rule != ruleID {
 			continue
 		}
-		if m.Tag != "" && !contains(tags, m.Tag) {
+		if m.Tag != "" && !contains(serverTags, m.Tag) && !contains(ruleTags, m.Tag) {
 			continue
 		}
 		return true

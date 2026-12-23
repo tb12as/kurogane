@@ -48,6 +48,7 @@ var builtins = []builtin{
 	// sliding last-minute counts from the access log tail (collector.nginx_log)
 	{"http_ip_path_burst", "One client hammering a URL", "http.ip_path_max_1m > %g", "warning", 30, 0},
 	{"http_path_burst", "URL request burst", "http.path_max_1m > %g", "warning", 300, 0},
+	{"website_down", "Website unavailable", "website.up < 1", "critical", 0, time.Minute},
 	{"service_down", "Service down", "service.active < 1", "critical", 0, 0},
 	{"updates_pending", "Reboot required / security updates pending", "sys.security_updates > 0 or sys.reboot_required > 0",
 		"info", 0, 0},
@@ -214,6 +215,8 @@ func describe(r *rule, in inst, s *collector.Snapshot, held time.Duration) (stri
 		text, fields = ddosText(r.ID, s)
 	case "http_ip_path_burst", "http_path_burst":
 		text, fields = burstText(r.ID, in.v, s)
+	case "website_down":
+		text = fmt.Sprintf("Website %s failed its HTTP check for %s", l["site"], durH(held))
 	case "service_down":
 		sub := ""
 		for _, sv := range s.Services {

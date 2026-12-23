@@ -1,18 +1,18 @@
 <script setup lang="ts">
 import { use } from 'echarts/core'
 import { LineChart } from 'echarts/charts'
-import { AriaComponent, GridComponent, LegendComponent, TooltipComponent } from 'echarts/components'
+import { MarkLineComponent, AriaComponent, GridComponent, LegendComponent, TooltipComponent } from 'echarts/components'
 import { CanvasRenderer } from 'echarts/renderers'
 import VChart from 'vue-echarts'
 import { useDark } from '@vueuse/core'
 import { Maximize2, Minimize2 } from '@lucide/vue'
 import type { Line } from '~/types/models'
 
-use([LineChart, GridComponent, TooltipComponent, LegendComponent, AriaComponent, CanvasRenderer])
+use([MarkLineComponent, LineChart, GridComponent, TooltipComponent, LegendComponent, AriaComponent, CanvasRenderer])
 
 type Unit = 'pct' | 'bytes' | 'bps' | 'num'
 
-const props = defineProps<{ title: string; lines: Line[]; unit: Unit; loading?: boolean; wide?: boolean; expandable?: boolean }>()
+const props = defineProps<{ title: string; lines: Line[]; unit: Unit; markers?: number[]; loading?: boolean; wide?: boolean; expandable?: boolean }>()
 const emit = defineEmits<{ 'update:wide': [boolean] }>()
 // a stable name lets the page animate this card between half and full width (View Transitions API)
 const vtName = computed(() => `chart-${slug(props.title) || 'x'}`)
@@ -79,7 +79,12 @@ const option = computed(() => {
       axisLabel: { color: ink, formatter: (v: number) => fmt(v) },
       splitLine: { lineStyle: { color: grid } },
     },
-    series: lines.map(l => ({
+    series: lines.map((l, i) => ({
+      markLine: i === 0 && props.markers?.length ? {
+        symbol: 'none', silent: true, label: { show: false },
+        lineStyle: { color: '#d97706', type: 'dashed' },
+        data: props.markers.map(xAxis => ({ xAxis })),
+      } : undefined,
       name: l.name,
       type: 'line',
       data: l.data,

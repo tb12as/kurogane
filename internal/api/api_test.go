@@ -263,6 +263,23 @@ func TestAlertRoutes(t *testing.T) {
 	s.do("POST", "/api/v1/alerts/silences", s.admin, map[string]string{"for": "2h"}, 400)
 	b = s.do("POST", "/api/v1/alerts/silences", s.admin, map[string]string{"rule": "high_cpu", "for": "2h", "reason": "maintenance"}, 200)
 	sl := decode[db.Silence](t, b)
+	weekly := map[string]any{"rule": "high_cpu", "for": "2h", "starts_at": "2026-03-01T15:00:00Z", "weeks": 2, "timezone": "America/New_York"}
+	s.do("POST", "/api/v1/alerts/silences", s.admin, weekly, 200)
+	weekly["weeks"] = 13
+	s.do("POST", "/api/v1/alerts/silences", s.admin, weekly, 400)
+	windows, err := s.srv.DB.ListSilences(context.Background(), time.Time{})
+	if err != nil || len(windows) != 3 {
+		t.Fatalf("weekly windows: %+v %v", windows, err)
+	}
+	found := false
+	for _, w := range windows {
+		if w.StartsAt.UTC().Format(time.RFC3339) == "2026-03-08T14:00:00Z" && w.EndsAt.Sub(w.StartsAt) == 2*time.Hour {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("weekly start did not preserve wall clock time")
+	}
 	s.do("GET", "/api/v1/alerts/silences?active=true", s.read, nil, 200)
 	s.do("DELETE", "/api/v1/alerts/silences/"+sl.ID, s.admin, nil, 200)
 

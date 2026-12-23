@@ -61,11 +61,12 @@ type Store interface {
 	DeleteRule(ctx context.Context, id string) error
 
 	SaveEvent(ctx context.Context, e AlertEvent) error
+	SetEventNoise(ctx context.Context, id string, noise bool) (AlertEvent, error)
 	GetEvent(ctx context.Context, id string) (AlertEvent, error)
 	OpenEvent(ctx context.Context, fingerprint string) (AlertEvent, error)
 	ListEvents(ctx context.Context, f EventFilter) ([]AlertEvent, error)
 
-	SaveSilence(ctx context.Context, s Silence) error
+	SaveSilences(ctx context.Context, windows []Silence) error
 	DeleteSilence(ctx context.Context, id string) error
 	ListSilences(ctx context.Context, activeAt time.Time) ([]Silence, error)
 

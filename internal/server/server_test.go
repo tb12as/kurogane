@@ -39,6 +39,23 @@ import (
 	"google.golang.org/grpc/credentials"
 )
 
+func TestFleetSilence(t *testing.T) {
+	e := setup(t)
+	ctx := t.Context()
+	srv := db.Server{ID: "s1", Name: "test", Tags: []string{"prod"}}
+	if err := e.c.DB.UpsertServer(ctx, srv); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.c.API.Alerts.Silence(ctx, db.Silence{Matcher: db.Matcher{Tag: "prod", Rule: "high_cpu"}, EndsAt: time.Now().Add(time.Hour)}, 2, "UTC"); err != nil {
+		t.Fatal(err)
+	}
+	e.c.NewNotifier = func(config.Channel, *secret.Box) (notify.Notifier, error) {
+		t.Fatal("muted notification was routed")
+		return nil, nil
+	}
+	e.c.route(ctx, srv.ID, db.AlertEvent{RuleID: "high_cpu", Severity: "warning", State: "firing"})
+}
+
 func TestFleetMetricsSummary(t *testing.T) {
 	e := setup(t)
 	if err := e.c.DB.UpsertServer(t.Context(), db.Server{ID: "s1", Name: "web-01", Status: "online"}); err != nil {

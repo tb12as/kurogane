@@ -180,6 +180,7 @@ function invalid(): string {
   }
   return ''
 }
+const fleet = useFleet()
 const saving = ref(false)
 async function save() {
   const err = invalid()
@@ -392,6 +393,10 @@ function liveText(row: Row) {
             </span>
           </p>
           <code class="mt-1 block text-xs break-all text-muted-foreground">{{ expr }}</code>
+          <LazyAlertsBacktest
+            v-if="!fleet && !complex && conditions.length === 1 && conditions[0] && !byName[conditions[0].metric]?.computed"
+            :condition="conditions[0]" :hold-ms="f.forNs / 1e6"
+          />
         </div>
 
         <fieldset class="space-y-1">

@@ -252,6 +252,13 @@ func spa(ui fs.FS) http.Handler {
 
 // ListenAndServe serves on cfg.Listen; non-loopback requires TLS 1.3 (§11.1).
 func (s *Server) ListenAndServe(ctx context.Context, addr string) error {
+	if s.Cfg != nil && s.Cfg.Alerts.WeeklyChannel != "" && s.Alerts != nil {
+		stop, err := s.scheduleWeekly(ctx)
+		if err != nil {
+			return err
+		}
+		defer stop()
+	}
 	srv := &http.Server{Addr: addr, Handler: s.Build(), ReadHeaderTimeout: 10 * time.Second,
 		BaseContext: func(net.Listener) context.Context { return ctx }}
 	go func() { // #nosec G118 -- shutdown must outlive the cancelled request context

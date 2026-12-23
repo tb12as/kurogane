@@ -34,6 +34,7 @@ type Manager struct {
 	certs    *certCollector  // nil when collector.certs.enabled is off
 	redis    *redisCollector // nil when collector.redis.enabled is false
 	nginx    *nginxCollector // nil when collector.nginx_log is empty
+	websites *websiteCollector
 	cols     []named
 
 	latest atomic.Pointer[Snapshot]
@@ -49,6 +50,10 @@ func NewManager(cfg config.Collector, ex executor.Executor) *Manager {
 	}
 	m.cols = []named{{"cpu", m.cpu}, {"mem", m.mem}, {"disk", m.disk}, {"net", newNet()}, {"conn", m.conn},
 		{"proc", m.proc}, {"system", m.sys}, {"services", m.svc}, {"self", &selfCollector{}}}
+	if len(cfg.Websites) > 0 {
+		m.websites = &websiteCollector{sites: cfg.Websites}
+		m.AddCollector("websites", m.websites)
+	}
 	if cfg.NginxLog != "" {
 		m.nginx = &nginxCollector{path: cfg.NginxLog}
 		m.cols = append(m.cols, named{"nginx", m.nginx})
@@ -104,6 +109,9 @@ func (m *Manager) Run(ctx context.Context, sink func(*Snapshot)) {
 		go func() { defer wg.Done(); f(ctx) }()
 	}
 	bg(m.sys.loop)
+	if m.websites != nil {
+		bg(m.websites.loop)
+	}
 	if m.certs != nil {
 		bg(m.certs.loop)
 	}
@@ -136,10 +144,12 @@ func (m *Manager) Run(ctx context.Context, sink func(*Snapshot)) {
 
 func (m *Manager) collect(ctx context.Context, delay time.Duration) *Snapshot {
 	start := now()
+	var failed []string
 	all := make([]Sample, 0, m.nprev+8)
 	for _, c := range m.cols {
 		s, err := c.c.Collect(ctx)
 		if err != nil {
+			failed = append(failed, c.name)
 			m.logErr(c.name, err)
 		}
 		all = append(all, s...)
@@ -165,7 +175,7 @@ func (m *Manager) collect(ctx context.Context, delay time.Duration) *Snapshot {
 		conns.TopHTTPClients, conns.TopHTTPFlows = m.nginx.top, m.nginx.topFlows
 		conns.BurstHTTPFlows, conns.BurstHTTPPaths = m.nginx.burstFlows, m.nginx.burstPaths
 	}
-	return &Snapshot{TS: start, Samples: all, System: sys, TopCPU: m.proc.topCPU, TopMem: m.proc.topMem,
+	return &Snapshot{TS: start, FailedCollectors: failed, Samples: all, System: sys, TopCPU: m.proc.topCPU, TopMem: m.proc.topMem,
 		Conns: conns, Services: m.svc.state, Mounts: m.disk.mounts, Certs: cs, Redis: m.Redis(), Lag: lag}
 }
 

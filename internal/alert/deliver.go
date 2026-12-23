@@ -22,7 +22,7 @@ type queued struct {
 
 // dispatch routes an alert to channels (rule channels, else severity routing, else all) and queues it.
 func (e *Engine) dispatch(ctx context.Context, r *rule, labels map[string]string, a notify.Alert) {
-	if a.State != "resolved" && e.silenced(ctx, r) {
+	if a.State != "resolved" && e.Silenced(ctx, r.ID, e.d.ServerID, e.d.Cfg.ServerName, e.d.Cfg.Tags, r.Tags) {
 		slog.Info("alert silenced", "rule", r.ID)
 		return
 	}

@@ -79,6 +79,29 @@ for 30 UTC calendar days. This retention period is independent of chart history.
 builds daily totals from the remaining one-minute rollups. Clearing metric history also clears the
 corresponding daily totals. Fleet summaries use the history available in VictoriaMetrics.
 
+### `collector.websites`
+
+The default is an empty list. An agent with a nonempty list runs one background worker that checks up to
+eight operator-configured URLs sequentially once per minute. Use a trusted, read-only health endpoint reachable
+from the agent. No site is probed automatically. To check an external network path, configure a separate agent
+on that path. The central server receives the metrics from the agent.
+
+```yaml
+collector:
+  websites:
+    - name: shop
+      url: https://shop.example.org/health
+      status: 200
+      contains: ready
+```
+
+Names must be unique and contain 1 to 64 ASCII letters, digits, dots, underscores or hyphens. URLs must use
+HTTP or HTTPS without embedded credentials, queries or fragments. Each GET has a three-second timeout and
+does not follow redirects. The expected status defaults to 200. Optional `contains` matches a literal string
+of up to 1024 bytes in the first 32 KiB. Only the site name, availability (`website.up`) and probe duration
+(`website.latency_ms`) enter metric history. Each collection uses the last completed round. The
+`website_down` rule reports a continuous failure after one minute and resolves on recovery.
+
 ### `collector.certs`
 
 TLS certificate expiry monitoring. Let's Encrypt lineages, nginx `ssl_certificate` and Apache
@@ -184,6 +207,7 @@ checks:
 |-----|------|---------|-------------|
 | `alerts.channels` | list | `[]` | Delivery channels (see below). Channels added in the UI or with `krgn alert channels add` are stored in the database and used as well. |
 | `alerts.rules` | list | `[]` | Custom rules (see below). |
+| `alerts.weekly_channel` | string | empty | Existing non-paging channel for the Monday 09:00 report, in server local time. Empty disables scheduling. |
 | `alerts.repeat_interval` | duration | `30m` | Reminder interval for an alert that is still firing. `updates_pending`, `cert_expiring` and `cert_stale_served` always remind daily. |
 | `alerts.rate_limit` | int | `20` | Maximum messages per minute per channel. `0` disables the limit. |
 | `alerts.thresholds` | map | `{}` | Overrides the threshold of a built-in rule, keyed by rule ID (for example `high_cpu: 80`). |
@@ -206,7 +230,18 @@ Discord, Slack, Telegram, email or webhook channel. Sending requires admin acces
 Summaries count at most 100000 events by start time. Open counts use each event's current state.
 
 The Alerts Events tab provides the same period selector, summary download and channel delivery controls.
-Its Today preset uses the browser's local midnight. Neither interface schedules automatic summaries.
+Its Today preset uses the browser's local midnight. The per-rule noise percentage is the number marked as noise divided by all events for that rule.
+
+Set `alerts.weekly_channel: ops` to send the previous seven days of alert counts and the current health
+summary to the existing `ops` channel. The agent includes its latest hardening score, security update count,
+reboot requirement and collector failures when available. The central report includes online server counts
+and the mean score of graded servers. The process must be running at delivery time. Missed reports are not
+replayed. Successful delivery is audited; failures are logged.
+
+In **Alerts → Silences → Start / end**, choose 1 to 12 weekly occurrences. The API accepts `weeks` and an
+IANA `timezone` (the browser time zone in the UI). The first window determines local start time and elapsed
+duration. Overlapping repetitions and nonexistent local start times are rejected. All occurrences are created
+in one transaction; each can be deleted separately. Resolutions remain deliverable during maintenance.
 
 ### Channels
 

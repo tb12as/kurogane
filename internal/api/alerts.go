@@ -170,6 +170,8 @@ func (s *Server) alertRoutes() {
 	s.Route("POST /alerts/silences", auth.ScopeAdmin, func(r *http.Request) (any, error) {
 		var q struct {
 			db.Matcher
+			Weeks    *int      `json:"weeks"`
+			Timezone string    `json:"timezone"`
 			For      string    `json:"for"`
 			StartsAt time.Time `json:"starts_at"`
 			EndsAt   time.Time `json:"ends_at"`
@@ -190,11 +192,15 @@ func (s *Server) alertRoutes() {
 			}
 			sl.EndsAt = sl.StartsAt.Add(d)
 		}
-		sl, err := s.Alerts.Silence(r.Context(), sl)
+		weeks := 1
+		if q.Weeks != nil {
+			weeks = *q.Weeks
+		}
+		sl, err := s.Alerts.Silence(r.Context(), sl, weeks, q.Timezone)
 		if err != nil {
 			return nil, Errf(http.StatusBadRequest, "%s", err.Error())
 		}
-		s.Audit.Record(r.Context(), "alert.silence.create", sl.ID, nil, sl)
+		s.Audit.Record(r.Context(), "alert.silence.create", sl.ID, nil, map[string]any{"window": sl, "weeks": weeks, "timezone": q.Timezone})
 		return sl, nil
 	})
 	s.Route("DELETE /alerts/silences/{id}", auth.ScopeAdmin, func(r *http.Request) (any, error) {

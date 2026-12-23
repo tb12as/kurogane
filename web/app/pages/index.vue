@@ -13,6 +13,7 @@ const {
 } = useAsyncData('fleet.overview', async () =>
   fleet.value ? list<Server>(await api.get('/fleet/overview'), 'servers') : [],
 )
+const comparing = ref(false)
 const serverOptions = computed(() => (servers.value ?? []).map(s => ({ value: s.id, label: s.name })))
 const selectedServer = ref<string>()
 const summaryId = computed(() => {
@@ -53,6 +54,7 @@ const rootMount = computed(() => {
   return ms.find(x => x.path === '/') || ms.slice().sort((a, b) => b.used_pct - a.used_pct)[0]
 })
 const fullest = computed(() => (s.value?.mounts || []).slice().sort((a, b) => b.used_pct - a.used_pct)[0])
+const websites = computed(() => s.value?.samples.filter(x => x.metric === 'website.up') || [])
 const alerts = computed(() => list<AlertEvent>(status.value?.active_alerts))
 const hard = computed(() => status.value?.hardening)
 </script>
@@ -76,6 +78,18 @@ const hard = computed(() => status.value?.hardening)
     </Button>
   </div>
 
+  <p v-if="!fleet && s" class="text-sm text-muted-foreground" role="status">
+    <span v-if="!live.connected.value" class="text-warn">Live stream disconnected. </span>
+    <span v-if="s.failed_collectors?.length" class="text-warn">Failed collectors: {{ s.failed_collectors.join(', ') }}.</span>
+    <span v-else>Last collection: no reported errors.</span>
+    {{ fmtDate(s.ts) }} · {{ Math.round(m('agent.collect_lag_ms') ?? 0) }} ms lag
+  </p>
+  <ul v-if="!fleet && websites.length" aria-label="Website checks" class="flex flex-wrap gap-3 text-sm">
+    <li v-for="site in websites" :key="site.labels?.site">
+      {{ site.labels?.site }} · <span :class="{ 'text-crit': !site.value }">{{ site.value ? 'Up' : 'Down' }}</span>
+      · {{ Math.round(m('website.latency_ms', site.labels) ?? 0) }} ms
+    </li>
+  </ul>
   <Alert v-if="stErr" variant="destructive">
     <AlertDescription>{{ errMsg(stErr) }}</AlertDescription>
   </Alert>
@@ -169,6 +183,12 @@ const hard = computed(() => status.value?.hardening)
     </div>
   </UsageSummary>
 
+  <template v-if="fleet && servers && servers.length > 1">
+    <Button variant="outline" class="self-start" :aria-expanded="comparing" @click="comparing = !comparing">
+      {{ comparing ? 'Close comparison' : 'Compare configurations' }}
+    </Button>
+    <LazyFleetComparison v-if="comparing" :servers="servers" />
+  </template>
   <Card v-if="fleet">
     <CardHeader><CardTitle>Servers</CardTitle></CardHeader>
     <CardContent>

@@ -3,6 +3,7 @@ import type { components } from '~/types/api'
 import type { AlertEvent } from '~/types/models'
 
 const live = useLive()
+const fleet = useFleet()
 const state = ref('all')
 const period = ref('today')
 const fromDate = ref('')
@@ -70,7 +71,8 @@ watch(
 )
 
 async function act(e: AlertEvent, what: 'ack' | 'noise') {
-  await run(() => api.post(`/alerts/events/${e.id}/${what}`), what === 'ack' ? 'Acknowledged' : 'Marked as noise')
+  if (what === 'ack') await run(() => api.post(`/alerts/events/${e.id}/ack`), 'Acknowledged')
+  else await run(() => api.post(`/alerts/events/${e.id}/noise`, { noise: !e.noise }), 'Noise classification updated')
   refresh()
   refreshSummary()
 }
@@ -119,9 +121,13 @@ async function act(e: AlertEvent, what: 'ack' | 'noise') {
               <dt><StateBadge :value="String(severity)" /></dt><dd>{{ count }}</dd>
             </div>
           </dl>
-          <p class="mt-4 text-sm font-medium">Top rules</p>
+          <p class="mt-4 text-sm font-medium">Top rules by volume</p>
           <ul class="text-sm tabular-nums">
-            <li v-for="rule in summary.by_rule.slice(0, 10)" :key="rule.key">{{ rule.key }}: {{ rule.count }}</li>
+            <li v-for="rule in summary.by_rule.slice(0, 10)" :key="rule.key">
+              <NuxtLink v-if="can('admin')" class="underline" :to="{ query: { tab: 'rules', edit: rule.key } }">{{ rule.key }}</NuxtLink>
+              <span v-else>{{ rule.key }}</span>
+              · {{ rule.noise }} of {{ rule.count }} marked as noise ({{ (100 * rule.noise / rule.count).toFixed(1) }}%)
+            </li>
           </ul>
         </template>
       </LoadState>
@@ -171,7 +177,11 @@ async function act(e: AlertEvent, what: 'ack' | 'noise') {
                 <Badge v-if="e.noise" variant="secondary" class="ml-1">noise</Badge>
               </TableCell>
               <TableCell class="max-w-md whitespace-normal">
-                {{ e.summary }}
+                <NuxtLink v-if="!fleet || (e.server_id && e.server_id !== 'central')" class="underline underline-offset-4"
+                  :to="{ path: '/servers/' + (fleet ? encodeURIComponent(e.server_id) : 'local'), query: { incident: e.started_at } }">
+                  {{ e.summary }}
+                </NuxtLink>
+                <span v-else>{{ e.summary }}</span>
                 <span v-if="e.acked_by" class="block text-xs text-muted-foreground">
                   acked by {{ e.acked_by }} {{ ago(e.acked_at) }}
                 </span>
@@ -183,7 +193,7 @@ async function act(e: AlertEvent, what: 'ack' | 'noise') {
                   <Button v-if="e.state === 'firing'" variant="outline" size="sm" @click="act(e, 'ack')">
                     Acknowledge
                   </Button>
-                  <Button v-if="!e.noise" variant="ghost" size="sm" @click="act(e, 'noise')">Mark as noise</Button>
+                  <Button variant="ghost" size="sm" @click="act(e, 'noise')">{{ e.noise ? 'Undo noise' : 'Mark as noise' }}</Button>
                   <Button as-child variant="ghost" size="sm">
                     <NuxtLink :to="{ query: { tab: 'silences', rule: e.rule_id, server: e.server_id, for: '1h' } }">
                       Silence

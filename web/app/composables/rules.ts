@@ -127,18 +127,21 @@ export function forLabel(ns: number): string {
 // matches reports whether a live series satisfies a condition (label filter and comparison)
 export function matches(c: RuleCondition, s: { labels?: Record<string, string>; value: number }): boolean {
   for (const [k, v] of Object.entries(c.labels || {})) if (v !== '' && s.labels?.[k] !== v) return false
-  const x = s.value
-  switch (c.op) {
+  return compare(s.value, c.op, c.value)
+}
+
+export function compare(x: number, op: Op, threshold: number) {
+  switch (op) {
     case '>':
-      return x > c.value
+      return x > threshold
     case '>=':
-      return x >= c.value
+      return x >= threshold
     case '<':
-      return x < c.value
+      return x < threshold
     case '<=':
-      return x <= c.value
+      return x <= threshold
     case '==':
-      return x === c.value
+      return x === threshold
   }
-  return x !== c.value
+  return x !== threshold
 }
