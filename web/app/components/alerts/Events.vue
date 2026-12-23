@@ -34,25 +34,33 @@ const { data: summary, pending: summaryPending, error: summaryError, refresh: re
   },
   { watch: [periodQuery] },
 )
-const { data: channels, pending: channelsPending, error: channelsError } = useAsyncData(
+const channel = ref('')
+const sendOpen = ref(false)
+const { data: channels, pending: channelsPending, error: channelsError, refresh: loadChannels } = useAsyncData(
   'alerts.summary.channels',
   async () => {
-    if (!can('admin')) return []
     return list<components['schemas']['ChannelInfo']>(await api.get('/alerts/channels'))
   },
+  { immediate: false },
 )
+watch(sendOpen, open => {
+  if (open) {
+    channel.value = ''
+    loadChannels()
+  }
+})
 const channelOptions = computed(() => (channels.value ?? [])
   .filter(c => c.type !== 'pagerduty' && c.ready && c.name)
   .map(c => ({ value: c.name!, label: c.name! })))
-const channel = ref('')
 const sending = ref(false)
 async function sendSummary() {
   if (!channel.value || !periodQuery.value) return
   sending.value = true
   try {
-    await run(() => api.post('/alerts/events/summary/send', {
+    const result = await run(() => api.post('/alerts/events/summary/send', {
       channel: channel.value, ...periodQuery.value,
     }), 'Summary sent')
+    if (result !== undefined) sendOpen.value = false
   } finally {
     sending.value = false
   }
@@ -80,14 +88,16 @@ async function act(e: AlertEvent, what: 'ack' | 'noise') {
 
 <template>
   <div class="flex flex-wrap items-center gap-2">
-    <FormSelect v-model="period" :options="periodOptions" label="Period" />
-    <template v-if="period === 'custom'">
+    <div class="min-w-0 flex-1 sm:w-44 sm:flex-none">
+      <FormSelect v-model="period" :options="periodOptions" label="Period" />
+    </div>
+    <div v-if="period === 'custom'" class="order-1 flex w-full flex-wrap items-center gap-2 sm:order-none sm:w-auto">
       <Label for="events-from">From</Label>
       <Input id="events-from" v-model="fromDate" type="date" class="w-auto" />
       <Label for="events-to">To</Label>
       <Input id="events-to" v-model="toDate" type="date" class="w-auto" />
-    </template>
-    <div class="w-44">
+    </div>
+    <div class="min-w-0 flex-1 sm:w-44 sm:flex-none">
       <FormSelect
         v-model="state"
         :options="[{ value: 'all', label: 'All states' }, 'open', 'firing', 'acknowledged', 'resolved']"
@@ -97,21 +107,51 @@ async function act(e: AlertEvent, what: 'ack' | 'noise') {
     <Button
       as="a"
       variant="outline"
-      class="ml-auto"
-      v-if="periodQuery"
+      class="order-2 w-full sm:ml-auto sm:w-auto"
+      v-if="periodQuery && data?.length"
       :href="apiUrl('/alerts/events/export', { ...query, format: 'csv' })"
       download="alerts.csv"
     >
       Export CSV
     </Button>
   </div>
-  <Card>
-    <CardHeader><CardTitle>Event summary</CardTitle></CardHeader>
-    <CardContent class="space-y-4">
-      <LoadState
-        :pending="summaryPending" :error="periodError || summaryError" :empty="!summary?.total"
-        empty-text="No alert events in this period. Select another period to view earlier events."
-      >
+  <Card v-if="periodQuery && (summaryPending || summaryError || summary?.total)" class="gap-4">
+    <CardHeader class="flex flex-row flex-wrap items-center justify-between gap-3">
+      <CardTitle>Event summary</CardTitle>
+      <div v-if="summary?.total && !summaryError" class="flex flex-wrap items-center gap-2">
+        <Button
+          as="a" variant="outline" size="sm"
+          :href="apiUrl('/alerts/events/summary', { ...periodQuery, format: 'csv' })"
+        >Summary CSV</Button>
+        <Dialog v-if="can('admin')" v-model:open="sendOpen">
+          <DialogTrigger as-child>
+            <Button variant="outline" size="sm">Send summary</Button>
+          </DialogTrigger>
+          <DialogContent>
+            <DialogHeader>
+              <DialogTitle>Send event summary</DialogTitle>
+              <DialogDescription>Choose a channel for the selected period.</DialogDescription>
+            </DialogHeader>
+            <LoadState :pending="channelsPending" :error="channelsError">
+              <template v-if="channelOptions.length">
+                <FormSelect
+                  v-model="channel" :options="channelOptions" label="Summary channel" placeholder="Choose channel"
+                />
+                <DialogFooter>
+                  <Button :disabled="sending || !channel" @click="sendSummary">Send</Button>
+                </DialogFooter>
+              </template>
+              <p v-else class="text-sm">
+                No channels are ready.
+                <NuxtLink class="underline underline-offset-4" :to="{ query: { tab: 'channels' } }">Configure a channel</NuxtLink>
+              </p>
+            </LoadState>
+          </DialogContent>
+        </Dialog>
+      </div>
+    </CardHeader>
+    <CardContent>
+      <LoadState :pending="summaryPending" :error="summaryError">
         <template v-if="summary">
           <dl class="flex flex-wrap gap-6 tabular-nums">
             <div><dt class="text-sm text-muted-foreground">Total</dt><dd>{{ summary.total }}</dd></div>
@@ -131,30 +171,13 @@ async function act(e: AlertEvent, what: 'ack' | 'noise') {
           </ul>
         </template>
       </LoadState>
-      <div class="flex flex-wrap items-center gap-2">
-        <Button
-          v-if="periodQuery" as="a" variant="outline"
-          :href="apiUrl('/alerts/events/summary', { ...periodQuery, format: 'csv' })"
-        >Download summary CSV</Button>
-        <template v-if="can('admin')">
-          <LoadState
-            :pending="channelsPending" :error="channelsError" :empty="!channelOptions.length"
-            empty-text="No summary channels ready. Configure a chat, email or webhook channel under Channels."
-          >
-            <FormSelect
-              v-model="channel" :options="channelOptions" label="Summary channel" placeholder="Choose channel"
-            />
-          </LoadState>
-          <Button :disabled="sending || !channel || !periodQuery" @click="sendSummary">Send summary</Button>
-        </template>
-      </div>
     </CardContent>
   </Card>
   <Card>
     <CardContent>
       <LoadState
         :pending="pending" :error="periodError || error" :empty="!data?.length"
-        empty-text="No alert events for this period and state. Select another period or state."
+        empty-text="No events match these filters. Try a different period or state."
       >
         <Table>
           <TableHeader>

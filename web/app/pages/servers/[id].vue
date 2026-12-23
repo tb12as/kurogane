@@ -217,18 +217,26 @@ async function kill(pid: number) {
         {{ remote.os }} · {{ remote.kernel }} · agent {{ remote.agent_version }} · last seen {{ ago(remote.last_seen) }}
       </p>
     </div>
+    <div class="flex flex-wrap items-center gap-2">
+      <Button
+        v-if="!incident" variant="outline" size="sm" class="aria-expanded:bg-accent"
+        :aria-expanded="timelineOpen" @click="timelineOpen = !timelineOpen"
+      >
+        Incident timeline
+      </Button>
+      <Button
+        variant="outline" size="sm" class="aria-expanded:bg-accent"
+        :aria-expanded="capacityOpen" @click="capacityOpen = !capacityOpen"
+      >
+        Capacity and uptime
+      </Button>
+    </div>
   </div>
 
   <UsageSummary :id="id" />
 
   <div class="flex flex-wrap items-center justify-between gap-3">
     <h2 class="text-lg font-semibold">Metric history</h2>
-    <Button v-if="!incident" variant="outline" size="sm" :aria-expanded="timelineOpen" @click="timelineOpen = !timelineOpen">
-      Incident timeline
-    </Button>
-    <Button variant="outline" size="sm" :aria-expanded="capacityOpen" @click="capacityOpen = !capacityOpen">
-      Capacity and website uptime
-    </Button>
     <Button v-if="incident" as-child variant="outline" size="sm">
       <NuxtLink :to="{ query: {} }">Return to live history</NuxtLink>
     </Button>
