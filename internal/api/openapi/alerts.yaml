@@ -123,8 +123,13 @@ paths:
       summary: Create a silence / maintenance window (admin)
       requestBody:
         required: true
-        content: {application/json: {schema: {type: object, properties: {server: {type: string}, rule: {type: string}, tag: {type: string}, weeks: {type: integer, minimum: 1, maximum: 12}, timezone: {type: string, description: IANA time zone for weekly repetitions}, for: {type: string}, starts_at: {type: string, format: date-time}, ends_at: {type: string, format: date-time}, reason: {type: string}}}}}
+        content: {application/json: {schema: {type: object, properties: {server: {type: string}, rule: {type: string}, tag: {type: string}, replace_series: {type: string}, weeks: {type: integer, minimum: 1, maximum: 12}, timezone: {type: string, description: IANA time zone for weekly repetitions}, for: {type: string}, starts_at: {type: string, format: date-time}, ends_at: {type: string, format: date-time}, reason: {type: string}}}}}
       responses: {"200": {description: ok, content: {application/json: {schema: {$ref: "#/components/schemas/Silence"}}}}}
+  /alerts/silences/series/{id}:
+    delete:
+      summary: Cancel active and future windows in a series (admin)
+      parameters: [{name: id, in: path, required: true, schema: {type: string}}]
+      responses: {"200": {description: ok}}
   /alerts/silences/{id}:
     delete:
       summary: Delete a silence (admin)
@@ -162,6 +167,7 @@ components:
         severity: {type: string}
         channels: {type: array, items: {type: string}}
         enabled: {type: boolean}
+        runbook: {type: string}
         tags: {type: array, items: {type: string}}
         builtin: {type: boolean}
         conditions:
@@ -199,7 +205,7 @@ components:
         live: {type: array, items: {type: object, properties: {labels: {type: object, additionalProperties: {type: string}}, value: {type: number}}}, description: current values on this agent (empty on the central server)}
     AlertRuleInput:
       type: object
-      properties: {id: {type: string}, name: {type: string}, expr: {type: string}, for: {type: string, description: "duration, e.g. 5m"}, severity: {type: string, enum: [info, warning, critical]}, channels: {type: array, items: {type: string}}, enabled: {type: boolean}, tags: {type: array, items: {type: string}}}
+      properties: {id: {type: string}, name: {type: string}, expr: {type: string}, for: {type: string, description: "duration, e.g. 5m"}, severity: {type: string, enum: [info, warning, critical]}, channels: {type: array, items: {type: string}}, enabled: {type: boolean}, runbook: {type: string}, tags: {type: array, items: {type: string}}}
     AlertEvent:
       type: object
       properties: {id: {type: string}, rule_id: {type: string}, server_id: {type: string}, fingerprint: {type: string}, state: {type: string, enum: [firing, acknowledged, resolved]}, severity: {type: string}, summary: {type: string}, started_at: {type: string, format: date-time}, acked_at: {type: string, format: date-time}, acked_by: {type: string}, resolved_at: {type: string, format: date-time}, last_sent_at: {type: string, format: date-time}, noise: {type: boolean}, payload: {type: object}}
@@ -222,7 +228,7 @@ components:
       properties: {key: {type: string}, count: {type: integer}, noise: {type: integer}}
     Silence:
       type: object
-      properties: {id: {type: string}, matcher: {type: object, properties: {server: {type: string}, rule: {type: string}, tag: {type: string}}}, starts_at: {type: string, format: date-time}, ends_at: {type: string, format: date-time}, created_by: {type: string}, reason: {type: string}}
+      properties: {id: {type: string}, series_id: {type: string}, matcher: {type: object, properties: {server: {type: string}, rule: {type: string}, tag: {type: string}}}, starts_at: {type: string, format: date-time}, ends_at: {type: string, format: date-time}, created_by: {type: string}, reason: {type: string}}
     ChannelInfo:
       type: object
       properties: {name: {type: string}, type: {type: string}, has_secret: {type: boolean}, webhook_url_env: {type: string}, source: {type: string, enum: [config, api]}, ready: {type: boolean}}

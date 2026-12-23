@@ -51,6 +51,7 @@ From a demo server, in the dark theme. Click an image for the full size.
 
 ```sh
 krgn status                               # metrics, hardening score, active alerts
+krgn doctor [--json]                      # check API access, monitoring and backups
 krgn top                                  # live terminal dashboard
 krgn metrics get cpu,mem --since 6h --json
 
@@ -69,6 +70,7 @@ krgn harden revert <fix-id>
 krgn harden ignore <check-id> --reason "..."
 
 krgn alert rules list|add|edit|delete
+krgn alert rules edit --id high_cpu --runbook https://docs.example.org/ops/cpu
 krgn alert channels add slack --webhook <url> --name ops
 krgn alert test ops
 krgn alert silence --rule high_cpu --for 2h
@@ -90,6 +92,9 @@ Settings → Appearance sets the layout density (Default, Comfortable or Compact
 server's page, each chart can be widened to the full width. Alert rules are built from dropdowns (metric, filter,
 comparison, threshold), and Alerts → Rules → Metrics reference explains every metric.
 
+Press **Ctrl+K** or **Cmd+K** to search pages, actions and fleet servers. Use the arrow keys and Enter to
+select a result. On a phone, open the menu and choose **Search**.
+
 The **Usage averages** card on Overview and each server page covers 7, 14, or 30 UTC calendar days including today.
 On Fleet overview, select a server in the card to view its averages.
 It shows CPU and memory utilization, plus memory use and hit ratio for each Redis instance. Each recorded
@@ -104,12 +109,31 @@ request. Uninstall leaves the sshd drop-in and applied hardening fixes in place.
 The CLI is a thin client over the REST API (`/api/v1`, spec at `/api/v1/openapi.yaml`). As root on the agent host it
 uses the local admin token in `/var/lib/kurogane/cli.token`; elsewhere pass `--api` and `--token`.
 
+## Health checks
+
+Run `krgn doctor` with a read token. On an agent, it checks API access, the age of the latest snapshot,
+collector failures and Docker access if configured. On a central server, it counts disconnected agents.
+Both modes check the [backup directory](docs/configuration.md#serverbackup). The command exits nonzero
+if a check fails. A standalone agent can have no backups without failing the check.
+
+On **Overview**, select **Check backups** to see the last completed backup and its status. If you enable
+[Docker monitoring](docs/configuration.md#collectordocker_socket), **Check containers** lists running
+and stopped containers. Neither control polls in the background.
+
 ## Investigating incidents
 
 - **Overview** shows collection errors and lag from the last snapshot. On a central server, **Compare
   configurations** compares the reported operating system, kernel, agent, tags, web server configuration
-  status and hardening grade against a selected server.
-- **Hardening → Score history** shows the latest 60 scans and highlights declines.
+  status and hardening grade against a selected server. Choose **Save browser baseline** to track changes
+  over time. Reopen the comparison after refreshing Overview to see changed fields and new or missing servers.
+- In **Metric history**, select **Compare yesterday** or **Compare last week**. Dashed lines show the same
+  interval 24 hours or seven days earlier. The seven-day chart offers only the weekly comparison. Select
+  **No comparison** to resume live updates. The chart can only compare samples that the server still retains.
+- Expand **Gaps in CPU history** to see intervals longer than two minutes without CPU samples on the
+  one-hour and six-hour charts. The threshold rises to ten minutes on the daily chart and one hour on the
+  weekly chart. Missing samples alone cannot confirm an outage.
+- **Hardening → Score history** shows the latest 60 scans. Select **Compare with previous** to see which
+  checks changed from pass to fail or from fail to pass. The comparison skips checks without both results.
 - **Alerts → Events** shows noise counts and percentages by rule. Administrators can mark or undo feedback
   and open the corresponding rule. For a single stored metric on an agent, the rule builder can estimate
   incidents from seven days of one-minute averages. It treats series separately and resets on missing minutes.
@@ -123,7 +147,8 @@ uses the local admin token in `/var/lib/kurogane/cli.token`; elsewhere pass `--a
   The projection assumes the observed growth continues. Website percentages average recorded hourly values,
   not missing periods. The central server samples at hourly intervals and may miss short outages.
 
-Website probes and weekly reports are disabled by default. See [configuration](docs/configuration.md#collectorwebsites).
+Agents keep website checks private unless you [publish a service name](docs/configuration.md#collectorwebsites).
+Website probes and [weekly reports](docs/configuration.md#event-history-and-summaries) default to off.
 
 ## SSH changes roll back unless you confirm them
 
@@ -181,7 +206,11 @@ warning amber, info blue, and resolved green. Telegram sends text with a bold he
 Email uses the header as its subject and the full plain-text message as its body. PagerDuty sends Events API v2
 trigger or resolve events, deduplicated by alert ID. Webhooks send JSON containing the `notify.Alert` fields
 (`id`, `rule`, `server`, `severity`, `state`, `title`, `text`, `fields`, `started_at`, `resolved_at`, `dashboard_url`,
-`silence_url`, with optional values omitted) and a formatted `message`.
+`silence_url`, `runbook`, with optional values omitted) and a formatted `message`.
+
+In **Alerts → Rules**, add an HTTPS runbook URL to link a rule and its notifications to response instructions.
+Use `--runbook ""` with `krgn alert rules edit` to remove it. The central server uses its own rule with the
+same ID when it routes an agent alert.
 
 Kurogane adds dashboard and one-hour silence links only when `dashboard_url` is set. Resolved messages omit the
 silence action. For ongoing alerts, reminders default to every 30 min (`alerts.repeat_interval`);
@@ -320,6 +349,15 @@ On each agent set `central.addr` and `central.enrollment_token`. Agents enroll o
 mutual TLS; they keep working fully offline. The central server stores fleet metrics in VictoriaMetrics
 (`127.0.0.1:8428`, 90-day retention) and metadata in SQLite, routes alerts, detects offline agents, and pushes or
 revokes SSH keys by person or group across all servers. It can only send typed operations, never shell commands.
+
+On **Fleet overview**, select the star next to a server to pin it above the other rows. Filter by name or tag,
+or choose **Favorites only**. Enter a filter name and select **Save filter**. The browser stores favorites,
+filters and configuration baselines separately for each account. Other devices do not share them.
+
+Administrators can select up to 100 servers and choose **Edit tags**. Adding or removing tags gives the
+central server control of the entire tag list, including tags used for alert routing and fleet operations.
+**Resume agent updates on reconnect** keeps the current tags until the agent reports a nonempty list.
+These actions leave the agent configuration file unchanged.
 
 `krgn backup` (nightly on the central server) writes SQLite `VACUUM INTO` plus a VictoriaMetrics snapshot;
 `krgn restore` reverses it.

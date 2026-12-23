@@ -10,6 +10,7 @@ const {
   data: servers,
   pending: srvPending,
   error: srvErr,
+  refresh: refreshServers,
 } = useAsyncData('fleet.overview', async () =>
   fleet.value ? list<Server>(await api.get('/fleet/overview'), 'servers') : [],
 )
@@ -174,6 +175,8 @@ const hard = computed(() => status.value?.hardening)
     />
   </section>
 
+  <OperationsHealth :docker="status?.docker_enabled" />
+
   <UsageSummary v-if="summaryId" :id="summaryId">
     <div v-if="fleet" class="min-w-0 w-48">
       <FormSelect
@@ -183,11 +186,11 @@ const hard = computed(() => status.value?.hardening)
     </div>
   </UsageSummary>
 
-  <template v-if="fleet && servers && servers.length > 1">
+  <template v-if="fleet && servers?.length">
     <Button variant="outline" class="self-start" :aria-expanded="comparing" @click="comparing = !comparing">
       {{ comparing ? 'Close comparison' : 'Compare configurations' }}
     </Button>
-    <LazyFleetComparison v-if="comparing" :servers="servers" />
+    <LazyFleetComparison v-if="comparing && servers" :servers="servers" />
   </template>
   <Card v-if="fleet">
     <CardHeader><CardTitle>Servers</CardTitle></CardHeader>
@@ -198,54 +201,7 @@ const hard = computed(() => status.value?.hardening)
         :empty="!servers?.length"
         empty-text="No servers enrolled. Create an enrollment token under Fleet."
       >
-        <Table>
-          <TableHeader>
-            <TableRow>
-              <TableHead>Name</TableHead>
-              <TableHead>Status</TableHead>
-              <TableHead>CPU</TableHead>
-              <TableHead>Memory</TableHead>
-              <TableHead>Disk (max)</TableHead>
-              <TableHead>Next cert expiry</TableHead>
-              <TableHead>Redis</TableHead>
-              <TableHead>Alerts</TableHead>
-              <TableHead>Score</TableHead>
-              <TableHead>Last seen</TableHead>
-              <TableHead>Tags</TableHead>
-            </TableRow>
-          </TableHeader>
-          <TableBody>
-            <TableRow v-for="x in servers" :key="x.id">
-              <TableCell>
-                <NuxtLink :to="`/servers/${x.id}`" class="font-medium underline-offset-4 hover:underline">
-                  {{ x.name }}
-                </NuxtLink>
-              </TableCell>
-              <TableCell><StateBadge :value="x.connected ? 'connected' : x.status || 'disconnected'" /></TableCell>
-              <TableCell class="tabular-nums">{{ pct(x.latest?.cpu) }}</TableCell>
-              <TableCell class="tabular-nums">{{ pct(x.latest?.mem) }}</TableCell>
-              <TableCell class="tabular-nums">{{ pct(x.latest?.disk) }}</TableCell>
-              <TableCell class="whitespace-nowrap tabular-nums">
-                <span v-if="x.latest?.cert_days === undefined" class="text-muted-foreground">-</span>
-                <span v-else :class="x.latest.cert_days < 3 ? 'text-crit' : x.latest.cert_days < 14 ? 'text-warn' : ''">
-                  {{ daysLeft(x.latest.cert_days) }}
-                </span>
-              </TableCell>
-              <TableCell class="whitespace-nowrap tabular-nums">
-                <span v-if="!x.latest?.redis_total" class="text-muted-foreground">-</span>
-                <span v-else :class="(x.latest.redis_up ?? 0) < x.latest.redis_total ? 'text-crit' : ''">
-                  {{ x.latest.redis_up ?? 0 }}/{{ x.latest.redis_total }} up
-                </span>
-              </TableCell>
-              <TableCell class="tabular-nums">{{ x.active_alerts || 0 }}</TableCell>
-              <TableCell class="tabular-nums">{{ x.grade ? `${x.grade} · ${Math.round(x.score)}` : '-' }}</TableCell>
-              <TableCell>{{ ago(x.last_seen) }}</TableCell>
-              <TableCell>
-                <Badge v-for="t in x.tags || []" :key="t" variant="secondary" class="mr-1">{{ t }}</Badge>
-              </TableCell>
-            </TableRow>
-          </TableBody>
-        </Table>
+        <LazyFleetServers v-if="servers?.length" :servers="servers" @refresh="refreshServers()" />
       </LoadState>
     </CardContent>
   </Card>

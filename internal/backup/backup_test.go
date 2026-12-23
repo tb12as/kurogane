@@ -208,3 +208,30 @@ func TestRestoreKeepsOriginalsOnFailure(t *testing.T) {
 		})
 	}
 }
+
+func TestBackupHealth(t *testing.T) {
+	cfg := &config.Config{DataDir: t.TempDir(), ServerName: "agent"}
+	check := func(want string, failed time.Time) {
+		t.Helper()
+		got, err := health(cfg, failed)
+		if err != nil || got.State != want {
+			t.Fatal(want, got, err)
+		}
+	}
+	check("missing", time.Time{})
+	d, err := db.Open(cfg.MetaDB())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	dir, _, err := Run(t.Context(), Options{Cfg: cfg, DB: d})
+	if err != nil {
+		t.Fatal(err)
+	}
+	check("ok", time.Time{})
+	check("failed", time.Now().Add(time.Minute))
+	if err := os.Remove(filepath.Join(dir, "kurogane.db")); err != nil {
+		t.Fatal(err)
+	}
+	check("incomplete", time.Time{})
+}

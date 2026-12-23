@@ -26,6 +26,7 @@ func (e *Engine) dispatch(ctx context.Context, r *rule, labels map[string]string
 		slog.Info("alert silenced", "rule", r.ID)
 		return
 	}
+	a.Runbook = r.Runbook
 	chans := r.Channels
 	if len(chans) == 0 {
 		chans = e.d.Cfg.Alerts.Routing[a.Severity]

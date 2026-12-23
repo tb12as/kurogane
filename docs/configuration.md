@@ -102,6 +102,31 @@ of up to 1024 bytes in the first 32 KiB. Only the site name, availability (`webs
 (`website.latency_ms`) enter metric history. Each collection uses the last completed round. The
 `website_down` rule reports a continuous failure after one minute and resolves on recovery.
 
+To publish a check, add `public_name: Storefront` alongside its `name`. Anyone who can reach the agent's
+`GET /status` page can see that alias and the current state. Choose a unique alias of at most 80 bytes
+without leading or trailing spaces. Omit `public_name` to keep the check private.
+
+The page reads the latest snapshot. It shows **Operational** or **Down** for each published check and
+**Unknown** when the sample is missing or the snapshot is more than two minutes old. It omits internal
+names, URLs and probe details. With no public names, the agent returns HTTP 404. The central server
+always returns 404 for this page. If you use a public reverse proxy, route only the exact `/status` path.
+The dashboard API at `/api/v1/status` still requires authentication.
+
+### `collector.docker_socket`
+
+Leave this field empty to disable Docker monitoring. To enable it, set the absolute path of a Unix socket
+that the agent process can read and connect to, for example:
+
+```yaml
+collector:
+  docker_socket: /run/docker-readonly.sock
+```
+
+Use a socket proxy that permits only `GET /containers/json?all=1`. The agent requests the list when
+you select **Check containers** on Overview or run `krgn doctor`. Users with read access can see each
+container's name, image, state and status. The agent stops after three seconds and rejects responses
+larger than 2 MiB. It keeps no container history.
+
 ### `collector.certs`
 
 TLS certificate expiry monitoring. Let's Encrypt lineages, nginx `ssl_certificate` and Apache
@@ -235,13 +260,22 @@ Its Today preset uses the browser's local midnight. The per-rule noise percentag
 Set `alerts.weekly_channel: ops` to send the previous seven days of alert counts and the current health
 summary to the existing `ops` channel. The agent includes its latest hardening score, security update count,
 reboot requirement and collector failures when available. The central report includes online server counts
-and the mean score of graded servers. The process must be running at delivery time. Missed reports are not
-replayed. Successful delivery is audited; failures are logged.
+and the mean score of graded servers.
+
+Both reports compare event counts with the preceding seven days. They show the mean time to resolution
+for events that started and resolved during the reporting week, and the shortest remaining certificate
+lifetime when metrics are available. The central server considers only online agents for certificate expiry.
+Kurogane skips missed deliveries, records successful sends in the audit log and logs delivery errors.
 
 In **Alerts → Silences → Start / end**, choose 1 to 12 weekly occurrences. The API accepts `weeks` and an
 IANA `timezone` (the browser time zone in the UI). The first window determines local start time and elapsed
-duration. Overlapping repetitions and nonexistent local start times are rejected. All occurrences are created
-in one transaction; each can be deleted separately. Resolutions remain deliverable during maintenance.
+duration. Kurogane rejects overlapping windows and local start times that do not exist. It creates the
+windows in one transaction and still sends resolution notices during maintenance.
+
+Delete one window to skip a single occurrence. **Edit series** replaces all active and future windows with a new weekly schedule in your browser's time
+zone. Review the start date and occurrence count before saving: the new schedule can fill gaps left by
+individual deletions. **Cancel series** removes all remaining windows. Both actions preserve expired windows.
+Older windows without a series ID support individual deletion only.
 
 ### Channels
 
@@ -303,6 +337,10 @@ Each entry of `alerts.rules` defines a custom rule, or replaces a built-in rule 
 | `channels` | list | no | Channel names. |
 | `enabled` | bool | no | Defaults to `true`. |
 | `tags` | list | no | Free-form labels. |
+| `runbook` | string | no | HTTPS link to response instructions, up to 2048 bytes. Omit credentials and spaces. |
+
+A nonempty `runbook` in this file takes precedence at startup. To remove it, delete the configuration
+entry and clear the saved URL under **Alerts → Rules**.
 
 Built-in rules whose threshold can be changed with `alerts.thresholds` (default in parentheses): `high_cpu` (90),
 `mem_available_low` (10), `disk_full` (85), `disk_full_projected` (24 hours), `high_iowait` (30), `high_traffic`
@@ -485,6 +523,18 @@ VictoriaMetrics, which stores fleet metrics.
 | `server.backup.dest` | path | `<data_dir>/backups` | Backup destination directory. |
 | `server.backup.schedule` | cron | `"30 2 * * *"` | When the nightly backup runs. |
 | `server.backup.keep` | int | `7` | Number of backups to keep. |
+
+**Check backups** and `krgn doctor` inspect this directory only. They check the manifest, file names,
+checksum format and presence of the listed files or snapshot directory. They do not recompute checksums
+or test a restore. If you use `--dest` to back up elsewhere, this view skips that backup.
+
+| Status | Meaning |
+|--------|---------|
+| `ok` | The latest complete backup is at most 36 hours old. |
+| `stale` | The latest complete backup is older than 36 hours. |
+| `missing` | Kurogane found no matching backup directory. |
+| `incomplete` | A newer backup directory failed the manifest or file checks, or its timestamp is in the future. |
+| `failed` | The local audit log records a backup failure after the last complete backup. |
 
 ## `telemetry`
 

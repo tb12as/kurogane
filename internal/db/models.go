@@ -8,6 +8,7 @@ import (
 // Entities from PRD §10.4 plus auth and fleet tables.
 
 type Server struct {
+	TagsManaged     bool      `json:"tags_managed"`
 	ID              string    `json:"id"`
 	Name            string    `json:"name"`
 	Tags            []string  `json:"tags"`
@@ -119,6 +120,7 @@ type Ignore struct {
 }
 
 type AlertRule struct {
+	Runbook  string        `json:"runbook,omitempty"`
 	ID       string        `json:"id"`
 	Name     string        `json:"name"`
 	Expr     string        `json:"expr"`
@@ -155,6 +157,7 @@ type Matcher struct {
 }
 
 type Silence struct {
+	SeriesID  string    `json:"series_id,omitempty"`
 	ID        string    `json:"id"`
 	Matcher   Matcher   `json:"matcher"`
 	StartsAt  time.Time `json:"starts_at"`

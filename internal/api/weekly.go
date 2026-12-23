@@ -32,6 +32,21 @@ func (s *Server) sendWeekly(ctx context.Context) error {
 	}
 	a := alert.SummaryAlert(summary, s.Cfg.DashboardURL)
 	a.Title = "Weekly health report · " + summary.To.Local().Format(time.DateOnly)
+	previous, mean, err := s.DB.WeeklyStats(ctx, summary.From, summary.To)
+	if err != nil {
+		return err
+	}
+	a.Text += fmt.Sprintf("\nEvents vs previous week: %+d (%d last week)", summary.Total-previous, previous)
+	if mean >= 0 {
+		a.Text += fmt.Sprintf("\nMean time to resolution: %s", time.Duration(mean)*time.Second)
+	}
+	var soonest float64
+	var found bool
+	consider := func(days float64, ok bool) {
+		if ok && (!found || days < soonest) {
+			soonest, found = days, true
+		}
+	}
 	if s.Central {
 		servers, err := s.DB.ListServers(ctx)
 		if err != nil {
@@ -41,6 +56,9 @@ func (s *Server) sendWeekly(ctx context.Context) error {
 		for _, srv := range servers {
 			if srv.Status == "online" {
 				online++
+				if s.CertDays != nil {
+					consider(s.CertDays(srv.ID))
+				}
 			}
 			if srv.Grade != "" && srv.Score >= 0 {
 				graded++
@@ -61,9 +79,15 @@ func (s *Server) sendWeekly(ctx context.Context) error {
 		}
 		if s.Metrics != nil {
 			if snap := s.Metrics.Latest(); snap != nil {
+				for _, sample := range snap.Samples {
+					consider(sample.Value, sample.Metric == "cert.days_left")
+				}
 				a.Text += fmt.Sprintf("\nSecurity updates: %d\nReboot required: %t\nCollector errors: %d", snap.System.SecurityUpdates, snap.System.RebootRequired, len(snap.FailedCollectors))
 			}
 		}
+	}
+	if found {
+		a.Text += fmt.Sprintf("\nSoonest certificate expiry: %.1f days", soonest)
 	}
 	channel := s.Cfg.Alerts.WeeklyChannel
 	if err := s.Alerts.SendSummary(ctx, channel, a); err != nil {

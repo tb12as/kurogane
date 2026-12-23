@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"math"
+	"net/url"
 	"sort"
 	"strings"
 	"sync"
@@ -130,6 +131,7 @@ func (e *Engine) seed(ctx context.Context) error {
 		old, err := e.d.DB.GetRule(ctx, r.ID)
 		if err == nil {
 			// keep operator edits; config thresholds and disables still apply
+			r.Runbook = old.Runbook
 			r.Channels, r.For, r.Enabled, r.Tags = old.Channels, old.For, old.Enabled, old.Tags
 			if _, ok := cfg.Thresholds[r.ID]; !ok {
 				r.Expr = old.Expr
@@ -146,8 +148,13 @@ func (e *Engine) seed(ctx context.Context) error {
 		}
 	}
 	for _, c := range cfg.Rules {
-		r := db.AlertRule{ID: c.ID, Name: c.Name, Expr: c.Expr, For: c.For, Severity: c.Severity, Channels: c.Channels,
+		r := db.AlertRule{Runbook: c.Runbook, ID: c.ID, Name: c.Name, Expr: c.Expr, For: c.For, Severity: c.Severity, Channels: c.Channels,
 			Enabled: c.Enabled == nil || *c.Enabled, Tags: c.Tags}
+		if r.Runbook == "" {
+			if old, err := e.d.DB.GetRule(ctx, r.ID); err == nil {
+				r.Runbook = old.Runbook
+			}
+		}
 		if err := ValidateRule(r); err != nil {
 			return fmt.Errorf("alerts.rules %s: %w", c.ID, err)
 		}
@@ -173,6 +180,12 @@ func migrate(id, tmpl, expr string) (string, bool) {
 
 // ValidateRule checks severity and expression syntax.
 func ValidateRule(r db.AlertRule) error {
+	if r.Runbook != "" {
+		u, err := url.Parse(r.Runbook)
+		if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || len(r.Runbook) > 2048 || strings.ContainsAny(r.Runbook, " <>|\\\r\n\t") {
+			return fmt.Errorf("runbook must be an HTTPS URL without credentials or spaces")
+		}
+	}
 	if r.ID == "" {
 		return fmt.Errorf("rule id is required")
 	}
@@ -600,6 +613,13 @@ func (e *Engine) Silence(ctx context.Context, s db.Silence, weeks int, zone stri
 	if weeks < 1 || weeks > 12 {
 		return s, fmt.Errorf("choose 1 to 12 weekly windows")
 	}
+	replace := s.SeriesID
+	if replace != "" && !s.EndsAt.After(e.now()) {
+		return s, fmt.Errorf("start the replacement with an active or future window")
+	}
+	if weeks > 1 || replace != "" {
+		s.SeriesID = db.NewID()
+	}
 	windows := []db.Silence{s}
 	if weeks > 1 {
 		loc, err := time.LoadLocation(zone)
@@ -622,7 +642,7 @@ func (e *Engine) Silence(ctx context.Context, s db.Silence, weeks int, zone stri
 			windows = append(windows, next)
 		}
 	}
-	return s, e.d.DB.SaveSilences(ctx, windows)
+	return s, e.d.DB.SaveSilences(ctx, windows, replace)
 }
 
 func (e *Engine) Silenced(ctx context.Context, ruleID, serverID, name string, serverTags, ruleTags []string) bool {

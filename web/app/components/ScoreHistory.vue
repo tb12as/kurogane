@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { changedChecks } from '~/lib/insights'
 import type { Line } from '~/types/models'
 
 const props = defineProps<{ scanId?: string }>()
@@ -11,6 +12,19 @@ const lines = computed<Line[]>(() => [{
   name: 'Score',
   data: (data.value || []).slice().reverse().map(s => [Date.parse(s.started_at), s.score]),
 }])
+const compared = ref('')
+const changes = ref<ReturnType<typeof changedChecks>>([])
+const busy = ref(false)
+async function compare(current: string, previous: string) {
+  if (busy.value) return
+  busy.value = true
+  const scan = (id: string) => api.get(`/harden/scans/${encodeURIComponent(id)}`)
+  const pair = await run(() => Promise.all([scan(previous), scan(current)]))
+  busy.value = false
+  if (!pair) return
+  changes.value = changedChecks(list(pair[0].results), list(pair[1].results))
+  compared.value = current
+}
 </script>
 
 <template>
@@ -22,6 +36,14 @@ const lines = computed<Line[]>(() => [{
         <span v-if="data?.[i + 1] && scan.score < data[i + 1]!.score" class="text-warn">
           Down {{ (data[i + 1]!.score - scan.score).toFixed(1) }} points
         </span>
+        <Button v-if="data?.[i + 1]" size="sm" variant="ghost" :disabled="busy"
+          @click="compare(scan.id, data[i + 1]!.id)">Compare with previous</Button>
+        <div v-if="compared === scan.id" role="status">
+          <p v-if="!changes.length">No checks switched between pass and fail.</p>
+          <p v-for="c in changes" :key="c.check_id" :class="{ 'text-warn': c.status === 'fail' }">
+            {{ c.status === 'fail' ? 'Regression' : 'Fixed' }} · {{ c.check_id }} {{ c.title }}
+          </p>
+        </div>
       </li>
     </ul>
   </LoadState>

@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { useIntervalFn, useLocalStorage } from '@vueuse/core'
+import { dataGaps } from '~/lib/insights'
 import type { Cert, Flow, Line, Proc, Series, Snapshot } from '~/types/models'
 
 const route = useRoute()
@@ -11,6 +12,10 @@ useHead({ title: 'Server · Kurogane' })
 const ranges = { '1h': '', '6h': '1m', '24h': '5m', '7d': '30m' } as const
 type Range = keyof typeof ranges
 const range = ref<Range>('1h')
+const comparison = ref('off')
+watch(range, value => {
+  if (value === '7d' && comparison.value === 'day') comparison.value = 'off'
+})
 const incident = computed(() => when(String(route.query.incident || ''))?.getTime())
 const timelineOpen = ref(false)
 const capacityOpen = ref(false)
@@ -51,7 +56,7 @@ const NAMES = [
 ]
 
 const {
-  data: hist,
+  data: history,
   pending,
   error,
   refresh,
@@ -59,11 +64,33 @@ const {
   () => `hist.${id.value}.${range.value}.${incident.value || 0}`,
   async () => {
     const r = await api.get(historyPath.value, { query: { names: NAMES.join(','), ...period.value } })
-    return list<Series>(r, 'series')
+    return { from: Date.parse(r.from), to: Date.parse(r.to), series: list<Series>(r, 'series') }
   },
   { watch: [period, id] },
 )
-useIntervalFn(() => { if (!incident.value) refresh() }, 30_000)
+const hist = computed(() => history.value?.series)
+const gaps = computed(() => {
+  const current = history.value
+  if (!current) return []
+  const cpu = current.series.find(s => s.metric === 'cpu.total_pct')
+  const step = ({ '5m': 300000, '30m': 1800000 } as Record<string, number>)[period.value.step] || 60000
+  return dataGaps(cpu?.points || [], current.from, current.to, step)
+})
+const { data: prior, error: priorError, pending: comparing } = useAsyncData(
+  'history.previous',
+  async () => {
+    const current = history.value
+    if (!current || comparison.value === 'off') return null
+    const offset = (comparison.value === 'day' ? 1 : 7) * 86400000
+    const from = new Date(current.from - offset).toISOString()
+    const to = new Date(current.to - offset).toISOString()
+    const res = await api.get(historyPath.value, { query: { names: NAMES.join(','), from, to, step: period.value.step || '1m' } })
+    return { offset, series: list<Series>(res, 'series') }
+  },
+  { watch: [history, comparison] },
+)
+useIntervalFn(() => { if (!incident.value && comparison.value === 'off') refresh() }, 30_000)
+watch(comparison, mode => { if (mode === 'off' && !incident.value) refresh() })
 
 // fleet server: details come from /servers/{id}; local: the live snapshot
 const { data: remote } = useAsyncData(
@@ -84,21 +111,27 @@ const { data: sessions, error: sErr } = useAsyncData(
   { watch: [id] },
 )
 
-function pick(metrics: string[], label?: string, names?: Record<string, string>): Line[] {
+function lines(series: Series[], offset: number, metrics: string[], label?: string, names?: Record<string, string>): Line[] {
   const out: (Line & { k: string })[] = []
-  for (const s of hist.value || []) {
+  for (const s of series) {
     const i = metrics.indexOf(s.metric)
     if (i < 0) continue
     const base = names?.[s.metric] ?? s.metric
     const l = (label && s.labels?.[label]) || ''
     out.push({
       k: `${l}\u0000${String(i).padStart(2, '0')}`,
-      name: [l, base].filter(Boolean).join(' '),
-      data: s.points.map(p => [p[0], p[1]]),
+      name: [l, base, offset ? 'previous' : ''].filter(Boolean).join(' '),
+      comparison: !!offset,
+      data: s.points.map(p => [p[0] + offset, p[1]]),
     })
   }
   // stable order (label, then the listed metric order) so a series keeps its color between refreshes
   return out.sort((a, b) => a.k.localeCompare(b.k))
+}
+function pick(metrics: string[], label?: string, names?: Record<string, string>): Line[] {
+  const current = lines(hist.value || [], 0, metrics, label, names)
+  if (comparison.value === 'off' || !prior.value || comparing.value) return current
+  return [...current.slice(0, 8), ...lines(prior.value.series, prior.value.offset, metrics, label, names).slice(0, 8)]
 }
 const charts = computed(
   () =>
@@ -234,9 +267,16 @@ async function kill(pid: number) {
   </div>
 
   <UsageSummary :id="id" />
-
   <div class="flex flex-wrap items-center justify-between gap-3">
     <h2 class="text-lg font-semibold">Metric history</h2>
+    <div class="flex flex-wrap items-center gap-2">
+    <div class="w-48">
+      <FormSelect v-model="comparison" label="Compare metric history" :options="[
+        { value: 'off', label: 'No comparison' },
+        ...(range !== '7d' || incident ? [{ value: 'day', label: 'Compare yesterday' }] : []),
+        { value: 'week', label: 'Compare last week' },
+      ]" />
+    </div>
     <Button v-if="incident" as-child variant="outline" size="sm">
       <NuxtLink :to="{ query: {} }">Return to live history</NuxtLink>
     </Button>
@@ -245,8 +285,22 @@ async function kill(pid: number) {
         <TabsTrigger v-for="(_, r) in ranges" :key="r" :value="r">{{ r }}</TabsTrigger>
       </TabsList>
     </Tabs>
+    </div>
   </div>
 
+  <p v-if="comparison !== 'off'" role="status" class="text-sm text-muted-foreground">
+    <template v-if="comparing">Loading comparison…</template>
+    <template v-else-if="priorError">{{ errMsg(priorError) }}</template>
+    <template v-else-if="!prior?.series.some(s => s.points.length)">No samples in the comparison period.</template>
+    <template v-else>Dashed lines show {{ comparison === 'day' ? '24 hours' : '7 days' }} earlier.</template>
+    Live chart updates pause during comparison.
+  </p>
+  <details v-if="gaps.length && !pending && !error" class="text-sm">
+    <summary class="cursor-pointer text-warn">Gaps in CPU history ({{ gaps.length }})</summary>
+    <p v-for="[from, to] in gaps" :key="from">
+      {{ fmtDate(new Date(from).toISOString()) }} to {{ fmtDate(new Date(to).toISOString()) }} · {{ Math.round((to - from) / 60000) }} min
+    </p>
+  </details>
   <LazyCapacityReport v-if="capacityOpen" :key="id" :path="historyPath" />
   <LazyIncidentTimeline
     v-if="timelineOpen || incident" :key="`${id}.${range}.${incident}`" :server="id" :period="period"

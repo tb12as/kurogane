@@ -79,3 +79,24 @@ export function timeline(events: AlertEvent[], audit: AuditEntry[], from: number
   }
   return rows.sort((a, b) => a.time - b.time)
 }
+
+export function dataGaps(points: Series['points'], from: number, to: number, step: number) {
+  const gaps: [number, number][] = []
+  let previous = from
+  for (const [time] of points) {
+    if (time > to || time <= previous) continue
+    if (time - previous > 2 * step) gaps.push([previous, time])
+    previous = time
+  }
+  if (to - previous > 2 * step) gaps.push([previous, to])
+  return gaps
+}
+
+interface Check { check_id: string; status: string; title?: string }
+export function changedChecks(before: Check[], after: Check[]) {
+  const prior = new Map(before.map(c => [c.check_id, c.status]))
+  return after.filter(c => {
+    const old = prior.get(c.check_id)
+    return (old === 'pass' && c.status === 'fail') || (old === 'fail' && c.status === 'pass')
+  })
+}
