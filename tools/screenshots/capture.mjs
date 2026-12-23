@@ -48,6 +48,7 @@ async function open(p, path, ready) {
   await p.setViewportSize({ width: WIDTH, height: 900 })
   await p.goto(BASE + path)
   await p.getByText(ready, { exact: false }).first().waitFor()
+  await p.getByText(/MEM \d/).first().waitFor() // the sidebar shows it after the first live update
   await p.waitForTimeout(1500)
 }
 
@@ -89,6 +90,7 @@ const shots = {
     const row = p.locator('tr', { hasText: 'Data disk almost full' }).first()
     await row.getByRole('button', { name: 'Edit' }).click()
     await p.getByRole('dialog').getByText('Now:').first().waitFor()
+    await p.setViewportSize({ width: WIDTH, height: 1000 }) // the whole dialog, buttons included
     await p.evaluate(() => document.activeElement?.blur()) // no focus ring or selected text in the name field
     await p.waitForTimeout(800)
   },
@@ -111,7 +113,7 @@ const shots = {
   },
   async 'ssh-keys'(p) {
     await open(p, '/ssh', 'Fingerprint')
-    await fit(p, 520, 900)
+    await fit(p, 580, 900) // the sidebar needs 580
   },
 }
 
