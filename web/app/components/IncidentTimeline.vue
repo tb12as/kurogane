@@ -4,6 +4,7 @@ import { timeline } from '~/lib/insights'
 
 const props = defineProps<{ server: string; period: { from: string; to?: string }; series: Series[] }>()
 const emit = defineEmits<{ markers: [number[]] }>()
+const formatTime = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'long' }).format
 const kind = ref('all')
 const severity = ref('all')
 const { data, pending, error, refresh } = useAsyncData(
@@ -26,6 +27,10 @@ const { data, pending, error, refresh } = useAsyncData(
       limited: events.length >= 200 || entries.length >= 200 }
   },
 )
+const periodLabel = computed(() => {
+  if (!data.value) return ''
+  return `${formatTime(Date.parse(data.value.from))} to ${formatTime(Date.parse(data.value.to))}`
+})
 const rows = computed(() => (data.value?.rows || []).filter(r =>
   (kind.value === 'all' || r.type === kind.value) && (severity.value === 'all' || r.severity === severity.value),
 ))
@@ -43,18 +48,18 @@ const peaks = computed(() => {
         at = ts
       }
     }
-    if (at) metrics.push(`${s.metric} ${s.labels?.mount || ''} peak ${peak.toFixed(1)}% at ${new Date(at).toISOString()}`)
+    if (at) metrics.push(`${s.metric} ${s.labels?.mount || ''} peak ${peak.toFixed(1)}% at ${formatTime(at)}`)
   }
   return metrics
 })
 function download() {
   if (!data.value) return
-  const lines = ['# Incident report', '', `Server: ${encodeURIComponent(props.server)}`, `${data.value.from} to ${data.value.to}`,
+  const lines = ['# Incident report', '', `Server: ${encodeURIComponent(props.server)}`, periodLabel.value,
     '', '## Metric peaks', '', ...peaks.value.map(p => '    ' + p.replace(/[\r\n]+/g, ' ')), '', '## Timeline', '', `Type: ${kind.value}, severity: ${severity.value}`,
     'Alerts starting in this window and audit changes. Up to 200 records per source.', '']
   for (const r of rows.value) {
     const safe = r.text.replace(/[\r\n]+/g, ' ').replace(/[\\`*_{}[\]()<>#|!]/g, '\\$&')
-    lines.push(`- ${new Date(r.time).toISOString()} ${r.type} ${r.severity} ${safe}`)
+    lines.push(`- ${formatTime(r.time)} ${r.type} ${r.severity} ${safe}`)
   }
   const link = document.createElement('a')
   link.href = URL.createObjectURL(new Blob([lines.join('\n')], { type: 'text/markdown' }))
@@ -82,7 +87,7 @@ function download() {
     </CardHeader>
     <CardContent class="space-y-2 text-sm">
       <p v-if="data" class="text-muted-foreground">
-        {{ fmtDate(data.from) }} to {{ fmtDate(data.to) }} · alerts starting in this window and audit changes.
+        {{ periodLabel }} · alerts starting in this window and audit changes.
         Charts mark the last 20 event times.
         <span v-if="data.limited">Showing the latest 200 records per source.</span>
       </p>
@@ -90,7 +95,7 @@ function download() {
       <LoadState :pending="pending" :error="error" :empty="!rows.length" empty-text="No matching events.">
         <ol class="max-h-64 divide-y overflow-auto">
           <li v-for="(row, index) in rows" :key="index" class="py-2">
-            {{ new Date(row.time).toLocaleString() }} · {{ row.type }} {{ row.severity }} · {{ row.text }}
+            {{ formatTime(row.time) }} · {{ row.type }} {{ row.severity }} · {{ row.text }}
           </li>
         </ol>
       </LoadState>
