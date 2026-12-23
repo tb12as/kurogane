@@ -121,7 +121,7 @@ paths:
         "200": {description: queued, content: {application/json: {schema: {type: object, properties: {ops: {type: array, items: {$ref: "#/components/schemas/FleetOp"}}, servers: {type: integer}}}}}}
   /fleet/ops:
     get:
-      summary: Recent typed fleet operations (pending, sent, done, failed)
+      summary: Recent typed fleet operations (pending, sent, done, failed). Unfinished ones except remove_key fail after 7 days
       parameters: [{name: limit, in: query, schema: {type: integer}}]
       responses: {"200": {description: ok, content: {application/json: {schema: {type: array, items: {$ref: "#/components/schemas/FleetOp"}}}}}}
   /fleet/scans:
@@ -233,7 +233,7 @@ components:
       properties:
         id: {type: string}
         server_id: {type: string}
-        kind: {type: string, enum: [add_key, remove_key, run_scan]}
+        kind: {type: string, enum: [add_key, remove_key, run_scan, set_site]}
         payload: {type: object}
         status: {type: string, enum: [pending, sent, done, failed]}
         result: {type: string}

@@ -782,7 +782,7 @@ export interface paths {
                     server?: string;
                     from?: string;
                     to?: string;
-                    /** @description Go duration, e.g. 24h */
+                    /** @description duration back from now, e.g. 24h or 7d; from overrides it */
                     since?: string;
                     actor?: string;
                     /** @description prefix match */
@@ -1427,7 +1427,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Recent typed fleet operations (pending, sent, done, failed) */
+        /** Recent typed fleet operations (pending, sent, done, failed). Unfinished ones except remove_key fail after 7 days */
         get: {
             parameters: {
                 query?: {
@@ -4484,7 +4484,7 @@ export interface components {
             done_at?: string;
             id?: string;
             /** @enum {string} */
-            kind?: "add_key" | "remove_key" | "run_scan";
+            kind?: "add_key" | "remove_key" | "run_scan" | "set_site";
             payload?: Record<string, never>;
             result?: string;
             server_id?: string;

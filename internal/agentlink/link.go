@@ -29,6 +29,7 @@ import (
 	"time"
 
 	"github.com/tb12as/kurogane/internal/agent"
+	"github.com/tb12as/kurogane/internal/alert"
 	"github.com/tb12as/kurogane/internal/collector"
 	"github.com/tb12as/kurogane/internal/config"
 	"github.com/tb12as/kurogane/internal/db"
@@ -53,13 +54,16 @@ const (
 // HeartbeatEvery is the Hello/Heartbeat interval.
 var HeartbeatEvery = 30 * time.Second
 
+// UnreachableAfter is how long the link may be down before central_unreachable fires.
+var UnreachableAfter = 5 * time.Minute
+
 func init() {
 	agent.Hooks = append(agent.Hooks, func(a *agent.Agent) error {
 		if a.Cfg.Central.Addr == "" {
 			return nil
 		}
 		l := &Link{Cfg: a.Cfg, DB: a.DB, Version: a.Version, AddKey: a.SSH.AddKey, RemoveKey: a.SSH.RemoveKey,
-			Scan: a.Harden.Scan}
+			Scan: a.Harden.Scan, Fire: a.Alerts.Fire}
 		if a.Sites != nil {
 			l.Sites, l.ApplySite = a.Sites.Inventory, a.Sites.Apply
 		}
@@ -85,6 +89,7 @@ type Link struct {
 	AddKey    func(ctx context.Context, user, pubkey, label string, expires time.Time) (db.SSHKey, error)
 	RemoveKey func(ctx context.Context, fingerprint, user string) (int, error)
 	Scan      func(ctx context.Context) (db.Scan, error)
+	Fire      func(ctx context.Context, ev alert.Event)
 	// Sites and ApplySite are nil when site management is off.
 	Sites     func() sites.Inventory
 	ApplySite func(ctx context.Context, id string, enabled bool) (db.SiteChange, error)
@@ -98,6 +103,8 @@ type Link struct {
 	lastPoll time.Time
 	scanID   string
 	siteSig  string // signature of the last site inventory sent
+
+	down time.Time // start of the current outage, zero while the link is up; used by Run's goroutine only
 }
 
 func (l *Link) init() {
@@ -157,6 +164,7 @@ func (l *Link) Run(ctx context.Context) {
 	l.init()
 	go l.poll(ctx)
 	delay := time.Second
+	l.down = time.Now()
 	for ctx.Err() == nil {
 		start := time.Now()
 		err := l.session(ctx)
@@ -166,6 +174,7 @@ func (l *Link) Run(ctx context.Context) {
 		if time.Since(start) > time.Minute {
 			delay = time.Second
 		}
+		l.lost(ctx, err)
 		slog.Warn("central link down, retrying", "addr", l.Cfg.Central.Addr, "err", err, "in", delay)
 		select {
 		case <-ctx.Done():
@@ -173,6 +182,29 @@ func (l *Link) Run(ctx context.Context) {
 		case <-time.After(delay):
 		}
 		delay = min(delay*2, time.Minute)
+	}
+}
+
+// lost records a failed session and raises central_unreachable once the outage lasts UnreachableAfter.
+func (l *Link) lost(ctx context.Context, err error) {
+	if l.down.IsZero() {
+		l.down = time.Now()
+	}
+	if l.Fire == nil || time.Since(l.down) < UnreachableAfter {
+		return
+	}
+	l.Fire(ctx, alert.Event{Rule: "central_unreachable", Severity: "warning",
+		Text: fmt.Sprintf("No connection to %s since %s: %v", l.Cfg.Central.Addr, l.down.Format("Jan 2 15:04 MST"), err)})
+}
+
+// up ends the outage. It runs on the first heartbeat, because a rejected session also connects for a moment.
+func (l *Link) up(ctx context.Context) {
+	if l.down.IsZero() {
+		return
+	}
+	l.down = time.Time{}
+	if l.Fire != nil {
+		l.Fire(ctx, alert.Event{Rule: "central_unreachable", Resolve: true})
 	}
 }
 
@@ -205,6 +237,9 @@ func (l *Link) PollOnce(ctx context.Context) {
 	if err == nil {
 		keep := map[string]string{}
 		for _, e := range evs {
+			if e.RuleID == "central_unreachable" {
+				continue // it could only arrive after the outage is over
+			}
 			sig := e.State + "|" + e.Severity + "|" + e.ResolvedAt.String()
 			keep[e.ID] = sig
 			l.mu.Lock()
@@ -372,6 +407,7 @@ func (l *Link) session(ctx context.Context) error {
 				Heartbeat: &pb.Heartbeat{TsMs: time.Now().UnixMilli()}}}); err != nil {
 				return err
 			}
+			l.up(ctx)
 		case <-l.wake:
 		}
 	}

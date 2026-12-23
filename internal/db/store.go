@@ -98,7 +98,9 @@ type Store interface {
 	UseEnrollToken(ctx context.Context, hash string, now time.Time) (EnrollToken, error)
 
 	EnqueueOp(ctx context.Context, op FleetOp) error
+	GetOp(ctx context.Context, id string) (FleetOp, error)
 	PendingOps(ctx context.Context, serverID string) ([]FleetOp, error)
+	ExpireOps(ctx context.Context, before time.Time, result string) error
 	UpdateOp(ctx context.Context, id, status, result string) error
 	ListOps(ctx context.Context, limit int) ([]FleetOp, error)
 

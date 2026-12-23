@@ -170,11 +170,11 @@ binary).
 ## Alerts
 
 Built-in rules for CPU, RAM, OOM kills, disk (including projected-full), I/O wait, traffic anomalies, SYN flood /
-DDoS, SSH brute force and logins, SSH config changes and rollbacks, service down, hardening drift, agent offline and
-pending security updates. Thresholds are editable per server; traffic baselines (EWMA + hour-of-week) are learned
-from 7 days of history. One message per incident plus a resolve message, silences, and an on-disk queue that survives
-network outages. Channels: Slack, Discord, Telegram, email, PagerDuty, generic webhook. Webhook URLs are encrypted
-at rest with `/etc/kurogane/secret.key` and never logged.
+DDoS, SSH brute force and logins, SSH config changes and rollbacks, service down, hardening drift, agent offline,
+central server unreachable, failed nightly backups and pending security updates. Thresholds are editable per server;
+traffic baselines (EWMA + hour-of-week) are learned from 7 days of history. One message per incident plus a resolve
+message, silences, and an on-disk queue that survives network outages. Channels: Slack, Discord, Telegram, email,
+PagerDuty, generic webhook. Webhook URLs are encrypted at rest with `/etc/kurogane/secret.key` and never logged.
 
 Host-level detection cannot stop volumetric DDoS: that needs upstream mitigation (provider or CDN). Optional
 auto-ban (`alerts.auto_ban`) is off by default.
@@ -202,7 +202,8 @@ Resolved 23:51 WIB · Firing since 23:41 WIB · Rule: mem_available_low
 
 Times use the sending host's local timezone; timestamps from another day also include the month and day. Slack uses
 an attachment colored by severity with action buttons; Discord uses a colored embed with links. Critical is red,
-warning amber, info blue, and resolved green. Telegram sends text with a bold header, italic footer, and links.
+warning amber, info blue, and resolved green. Telegram sends text with a bold header, italic footer, and links;
+Kurogane shortens a description that would exceed the Telegram message limit.
 Email uses the header as its subject and the full plain-text message as its body. PagerDuty sends Events API v2
 trigger or resolve events, deduplicated by alert ID. Webhooks send JSON containing the `notify.Alert` fields
 (`id`, `rule`, `server`, `severity`, `state`, `title`, `text`, `fields`, `started_at`, `resolved_at`, `dashboard_url`,
@@ -255,14 +256,17 @@ Change supported thresholds with `alerts.thresholds` or in the UI; see [configur
 | `ssh_rolled_back` | SSH config rolled back | An SSH change misses its confirmation deadline, including during agent downtime. | - | critical |
 | `hardening_drift` | `Hardening drift: <check ID>` | A previously passing hardening check fails in a subsequent scan. | - | warning |
 | `agent_offline` | `Agent offline: no heartbeat from <server> for <duration>` | An online agent has no heartbeat for `server.offline_after` (default 2 min). | - | critical |
+| `backup_failed` | `Nightly backup failed: <error>` | The scheduled backup on the central server ends with an error. | - | critical |
+| `central_unreachable` | Central server unreachable | An agent has no working connection to its central server. The agent sends this alert through its own channels. | 5 min | warning |
 | `web_config_invalid` | `nginx configuration test fails` or `apache configuration test fails` | Two consecutive configuration tests fail for a web server. | - | warning |
 | `site_change_rolled_back` | `Enable of <site> rolled back`, `Disable of <site> rolled back`, or `Site change of <site> rolled back` | A site toggle causes reload failure, an inactive service, or loss of a previously answering site; or an interrupted change is undone on restart. | - | critical |
 
 RAM escalates to critical below 5% available, disk above 95% used, and certificate expiry below 3 days remaining.
 `oom_kill` and the one-shot events `ssh_bruteforce`, `ssh_login`, `ssh_config_changed`, `ssh_rolled_back`, and
 `site_change_rolled_back` send firing messages only, without resolve messages. `updates_pending`, `cert_expiring`,
-and `cert_stale_served` override the reminder interval to 24 h. `ddos`, `conn_surge`, and `conn_flood` start auto-ban
-when `alerts.auto_ban.enabled` is on, subject to its safety filters and limits.
+`cert_stale_served` and `central_unreachable` override the reminder interval to 24 h. The central server repeats
+`backup_failed` after each failed night and resolves it after the next successful one. `ddos`, `conn_surge`, and
+`conn_flood` start auto-ban when `alerts.auto_ban.enabled` is on, subject to its safety filters and limits.
 
 ## TLS certificates
 
@@ -362,6 +366,15 @@ These actions leave the agent configuration file unchanged.
 Deleting a person, or removing a key from a person, queues the removal of the key on every server. A key that
 another person also owns stays in place. A server that is already enrolled can only be replaced with a token created
 for its name (`krgn server token create --name <server>`).
+
+If a server is offline, its operations wait on the central server. After 7 days, the central server marks a waiting
+key push, site change or scan as failed, so a server that returns later does not apply an outdated change. Queue the
+operation again if you still need it. Key removals never expire.
+
+If an agent cannot reach the central server for 5 minutes, it raises `central_unreachable`. Configure at least one
+alert channel on the agent to receive it, because the central server cannot send alerts while it is down. Every agent
+sends its own message, so a large fleet that shares one channel receives one message per server. To avoid that, keep
+the rule on a few agents and add `central_unreachable` to `alerts.disable_builtin` on the others.
 
 `krgn backup` (nightly on the central server) writes SQLite `VACUUM INTO`, the central CA and a VictoriaMetrics
 snapshot; `krgn restore` reverses it. The backup contains the private key of the CA, so restrict access to it. The

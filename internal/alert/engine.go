@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"math"
 	"net/url"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -719,19 +720,10 @@ func (e *Engine) Silenced(ctx context.Context, ruleID, serverID, name string, se
 		if m.Rule != "" && m.Rule != ruleID {
 			continue
 		}
-		if m.Tag != "" && !contains(serverTags, m.Tag) && !contains(ruleTags, m.Tag) {
+		if m.Tag != "" && !slices.Contains(serverTags, m.Tag) && !slices.Contains(ruleTags, m.Tag) {
 			continue
 		}
 		return true
-	}
-	return false
-}
-
-func contains(ss []string, s string) bool {
-	for _, x := range ss {
-		if x == s {
-			return true
-		}
 	}
 	return false
 }

@@ -2,6 +2,7 @@ package checks
 
 import (
 	"context"
+	"slices"
 	"strings"
 
 	"github.com/tb12as/kurogane/internal/hostfs"
@@ -30,7 +31,7 @@ func init() {
 				}
 				var miss []string
 				for _, o := range []string{"noexec", "nosuid"} {
-					if !contains(strings.Split(opts, ","), o) {
+					if !slices.Contains(strings.Split(opts, ","), o) {
 						miss = append(miss, o)
 					}
 				}

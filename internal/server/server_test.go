@@ -16,6 +16,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -38,6 +39,9 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials"
 )
+
+// set once, before any link goroutine reads them
+func init() { agentlink.HeartbeatEvery, agentlink.UnreachableAfter = 50*time.Millisecond, 0 }
 
 func TestFleetSilence(t *testing.T) {
 	e := setup(t)
@@ -645,4 +649,112 @@ func TestCentralAlertRetried(t *testing.T) {
 		time.Sleep(100 * time.Millisecond)
 	}
 	t.Fatal("not retried")
+}
+
+func TestLinkOutageAlert(t *testing.T) {
+	e := setup(t)
+	tok, _, err := e.c.CreateEnrollToken(t.Context(), "web-01", "admin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	l := agentLink(t, "127.0.0.1:1", tok) // nothing listens there
+	evs := make(chan alert.Event, 100)
+	l.Fire = func(_ context.Context, ev alert.Event) { evs <- ev }
+	ctx, cancel := context.WithCancel(t.Context())
+	run := func() (stop func()) {
+		c, end := context.WithCancel(ctx)
+		done := make(chan struct{})
+		go func() { l.Run(c); close(done) }()
+		return func() { end(); <-done }
+	}
+	defer cancel()
+	next := func() alert.Event {
+		select {
+		case ev := <-evs:
+			return ev
+		case <-time.After(10 * time.Second):
+			t.Fatal("no event")
+			return alert.Event{}
+		}
+	}
+	stop := run()
+	if ev := next(); ev.Rule != "central_unreachable" || ev.Resolve {
+		t.Fatal(ev)
+	}
+	stop()
+	for len(evs) > 0 {
+		<-evs
+	}
+	l.Cfg.Central.Addr = e.addr
+	stop = run()
+	defer stop()
+	if ev := next(); !ev.Resolve {
+		t.Fatal(ev)
+	}
+}
+
+func TestBackupFailedAlert(t *testing.T) {
+	e := setup(t)
+	vm := e.c.VM
+	e.c.backup(t.Context()) // the fake VictoriaMetrics has no snapshot API
+	ev, err := e.c.DB.OpenEvent(t.Context(), "backup_failed")
+	if err != nil || ev.Severity != "critical" || !strings.HasPrefix(ev.Summary, "Nightly backup failed: ") {
+		t.Fatal(ev, err)
+	}
+	e.c.backup(t.Context())
+	eventually(t, "reminder", func() bool {
+		return slices.Equal(e.n.states(), []string{"backup_failed:firing", "backup_failed:reminder"})
+	})
+	e.c.VM = nil
+	e.c.backup(t.Context())
+	eventually(t, "resolve", func() bool { st := e.n.states(); return len(st) == 3 && st[2] == "backup_failed:resolved" })
+
+	r, err := e.c.DB.GetRule(t.Context(), "backup_failed")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.Enabled = false
+	if err := e.c.DB.UpsertRule(t.Context(), r); err != nil {
+		t.Fatal(err)
+	}
+	e.c.VM = vm
+	e.c.backup(t.Context())
+	if _, err := e.c.DB.OpenEvent(t.Context(), "backup_failed"); err == nil {
+		t.Fatal("a disabled rule fired")
+	}
+}
+
+func TestOldOpsExpire(t *testing.T) {
+	e := setup(t)
+	ctx, old := t.Context(), time.Now().Add(-OpTTL-time.Hour)
+	for _, op := range []db.FleetOp{
+		{ID: "add", Kind: "add_key", CreatedAt: old},
+		{ID: "sent", Kind: "set_site", CreatedAt: old, Status: "sent"},
+		{ID: "remove", Kind: "remove_key", CreatedAt: old},
+		{ID: "new", Kind: "run_scan"},
+	} {
+		op.ServerID, op.Payload = "s1", json.RawMessage("{}")
+		if err := e.c.DB.EnqueueOp(ctx, op); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := e.c.expireOps(ctx); err != nil {
+		t.Fatal(err)
+	}
+	ops, err := e.c.DB.PendingOps(ctx, "s1")
+	if err != nil || len(ops) != 2 || ops[0].ID != "remove" || ops[1].ID != "new" {
+		t.Fatal(ops, err)
+	}
+	if op, err := e.c.DB.GetOp(ctx, "sent"); err != nil || op.Status != "failed" || op.DoneAt.IsZero() {
+		t.Fatal(op, err)
+	}
+	// the server ran it after all and reports late; another server cannot answer for it
+	e.c.opResult(ctx, "s2", &pb.OpResult{OpId: "sent", Ok: true})
+	if op, _ := e.c.DB.GetOp(ctx, "sent"); op.Status != "failed" {
+		t.Fatal(op)
+	}
+	e.c.opResult(ctx, "s1", &pb.OpResult{OpId: "sent", Ok: true})
+	if op, _ := e.c.DB.GetOp(ctx, "sent"); op.Status != "done" {
+		t.Fatal(op)
+	}
 }

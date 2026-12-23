@@ -70,6 +70,8 @@ var builtins = []builtin{
 	{"ssh_rolled_back", "SSH config rolled back", "", "critical", 0, 0},
 	{"hardening_drift", "Hardening drift", "", "warning", 0, 0},
 	{"agent_offline", "Agent offline", "", "critical", 0, 0},
+	{"backup_failed", "Nightly backup failed", "", "critical", 0, 0},
+	{"central_unreachable", "Central server unreachable", "", "warning", 0, 0},
 	{"web_config_invalid", "Web server configuration test fails", "", "warning", 0, 0},
 	{"site_change_rolled_back", "Web site change rolled back", "", "critical", 0, 0},
 }
@@ -94,7 +96,7 @@ var critExpr = map[string]string{
 var onceRules = map[string]bool{"oom_kill": true}
 
 var repeatOverride = map[string]time.Duration{"updates_pending": 24 * time.Hour, "cert_expiring": 24 * time.Hour,
-	"cert_stale_served": 24 * time.Hour}
+	"cert_stale_served": 24 * time.Hour, "central_unreachable": 24 * time.Hour}
 
 var titles = map[string]string{}
 

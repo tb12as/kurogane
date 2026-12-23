@@ -509,6 +509,7 @@ components:
                         - add_key
                         - remove_key
                         - run_scan
+                        - set_site
                     type: string
                 payload:
                     type: object
@@ -2296,7 +2297,7 @@ paths:
                   schema:
                     format: date-time
                     type: string
-                - description: Go duration, e.g. 24h
+                - description: duration back from now, e.g. 24h or 7d; from overrides it
                   in: query
                   name: since
                   schema:
@@ -2602,7 +2603,7 @@ paths:
                                     $ref: '#/components/schemas/FleetOp'
                                 type: array
                     description: ok
-            summary: Recent typed fleet operations (pending, sent, done, failed)
+            summary: Recent typed fleet operations (pending, sent, done, failed). Unfinished ones except remove_key fail after 7 days
     /fleet/overview:
         get:
             responses:

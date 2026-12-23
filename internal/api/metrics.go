@@ -10,6 +10,7 @@ import (
 
 	"github.com/tb12as/kurogane/internal/auth"
 	"github.com/tb12as/kurogane/internal/collector"
+	"github.com/tb12as/kurogane/internal/config"
 	"github.com/tb12as/kurogane/internal/store"
 )
 
@@ -132,21 +133,12 @@ func parseTime(v string, now time.Time) (time.Time, error) {
 	if n, err := strconv.ParseInt(v, 10, 64); err == nil {
 		return time.Unix(n, 0), nil
 	}
-	d, err := parseDur(strings.TrimPrefix(v, "-"))
+	d, err := config.ParseDuration(strings.TrimPrefix(v, "-"))
 	if err != nil || d < 0 {
 		return time.Time{}, Errf(http.StatusBadRequest,
 			"invalid time %q: use RFC3339 (2026-11-03T10:00:00Z), unix seconds, or a relative duration like 6h or 7d", v)
 	}
 	return now.Add(-d), nil
-}
-
-// parseDur extends time.ParseDuration with a "d" (24h) suffix.
-func parseDur(v string) (time.Duration, error) {
-	if n, ok := strings.CutSuffix(v, "d"); ok {
-		f, err := strconv.ParseFloat(n, 64)
-		return time.Duration(f * float64(24*time.Hour)), err
-	}
-	return time.ParseDuration(v)
 }
 
 // prometheus writes the latest snapshot in Prometheus text format (PM-7).

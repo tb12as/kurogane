@@ -66,9 +66,13 @@ Details that are not numbers live in `collector.Snapshot` (`System`, `TopCPU`, `
 - `alert.NewEngine(Deps) (*Engine, error)`; `Run(ctx)`; `Eval(ctx, *collector.Snapshot)`; `Fire(ctx, alert.Event)`.
   One-shot events set `Once: true`; conditions detected elsewhere fire and later send `Resolve: true` with the same
   `Rule` + `Labels`. Rule IDs for externally fired events: `ssh_bruteforce`, `ssh_login`, `ssh_config_changed`,
-  `ssh_rolled_back`, `hardening_drift`, `agent_offline`, `updates_pending`, `ddos`, `web_config_invalid`,
-  `site_change_rolled_back`.
+  `ssh_rolled_back`, `hardening_drift`, `updates_pending`, `ddos`, `web_config_invalid`, `site_change_rolled_back`,
+  `central_unreachable` (fired by `agentlink`, never forwarded to the central server).
+  The central server raises `agent_offline` and `backup_failed` through `Central.raise` and `Central.resolve`, which
+  apply its own routing keys. Do not use `Engine.Fire` for alerts that start on the central server.
   `Enqueue(ctx, channels, notify.Alert)` queues a prepared message; the central server routes agent alerts this way.
+- `since` and relative `from`/`to` values accept Go units plus `d` and `w` (`config.ParseDuration`). `GET /audit`
+  accepts the same `from`, `to` and `since` as alert history and rejects invalid values with 400.
 - Alert history: `GET /alerts/events` and `GET /alerts/events/export` accept `from`, `to`, and `since`.
   `GET /alerts/events/summary` (read) returns a summary or a CSV attachment with `format=csv`.
   `POST /alerts/events/summary/send` (admin) accepts `{channel, from?, to?, since?}` and records
@@ -93,4 +97,5 @@ Details that are not numbers live in `collector.Snapshot` (`System`, `TopCPU`, `
 - `harden.New(Deps) *Service`; `Run(ctx)` (scheduler); `Scan(ctx) (db.Scan, error)`.
 - Fleet-wide key revoke: CLI `ssh keys revoke <fp> --all-servers` calls `POST /fleet/keys/revoke {"fingerprint"}`
   on the central server API. `DELETE /fleet/people/{id}` and `DELETE /fleet/people/{id}/keys/{fp}` queue the same
-  removal unless another person owns the key. Push is `POST /fleet/keys/push {"person"|"group", "user"}`.
+  removal unless another person owns the key. `Store.ExpireOps` marks operations older than `server.OpTTL` (7 days) as
+  failed, except `remove_key`. Push is `POST /fleet/keys/push {"person"|"group", "user"}`.

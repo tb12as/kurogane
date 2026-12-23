@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/tb12as/kurogane/internal/auth"
+	"github.com/tb12as/kurogane/internal/config"
 	"github.com/tb12as/kurogane/internal/executor"
 	"github.com/tb12as/kurogane/internal/store"
 )
@@ -97,7 +98,7 @@ func (s *Server) clearHistory(r *http.Request) (any, error) {
 	var d time.Duration
 	if q.OlderThan != "" && q.OlderThan != "0" {
 		var err error
-		if d, err = parseDur(q.OlderThan); err != nil || d < 0 {
+		if d, err = config.ParseDuration(q.OlderThan); err != nil || d < 0 {
 			return nil, Errf(http.StatusBadRequest,
 				"invalid older_than %q: use a duration like 6h or 7d, or 0 to delete all history", q.OlderThan)
 		}
