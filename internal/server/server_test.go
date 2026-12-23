@@ -49,11 +49,12 @@ func TestFleetSilence(t *testing.T) {
 	if _, err := e.c.API.Alerts.Silence(ctx, db.Silence{Matcher: db.Matcher{Tag: "prod", Rule: "high_cpu"}, EndsAt: time.Now().Add(time.Hour)}, 2, "UTC"); err != nil {
 		t.Fatal(err)
 	}
-	e.c.NewNotifier = func(config.Channel, *secret.Box) (notify.Notifier, error) {
-		t.Fatal("muted notification was routed")
-		return nil, nil
-	}
 	e.c.route(ctx, srv.ID, db.AlertEvent{RuleID: "high_cpu", Severity: "warning", State: "firing"})
+	e.c.route(ctx, srv.ID, db.AlertEvent{RuleID: "disk_full", Severity: "warning", State: "firing"})
+	eventually(t, "unmuted alert", func() bool { return len(e.n.states()) > 0 })
+	if got := e.n.states(); len(got) != 1 || got[0] != "disk_full:firing" { // the queue keeps the order
+		t.Fatalf("muted notification was routed: %v", got)
+	}
 }
 
 func TestFleetMetricsSummary(t *testing.T) {
@@ -92,14 +93,19 @@ type fakeVM struct {
 }
 
 type fakeNotifier struct {
-	mu  sync.Mutex
-	got []notify.Alert
+	mu    sync.Mutex
+	got   []notify.Alert
+	fails int // sends to refuse first
 }
 
 func (f *fakeNotifier) Send(_ context.Context, a notify.Alert) error {
 	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.fails > 0 {
+		f.fails--
+		return errors.New("unreachable")
+	}
 	f.got = append(f.got, a)
-	f.mu.Unlock()
 	return nil
 }
 
@@ -142,6 +148,10 @@ func setup(t *testing.T) *env {
 	}
 	t.Cleanup(func() { c.Close() })
 	c.NewNotifier = func(config.Channel, *secret.Box) (notify.Notifier, error) { return e.n, nil }
+	if err := c.API.Alerts.Reload(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	go c.API.Alerts.Run(t.Context())
 	g, err := c.GRPC()
 	if err != nil {
 		t.Fatal(err)
@@ -199,6 +209,18 @@ func TestEnrollmentTokenOneTimeAndExpiry(t *testing.T) {
 	srv, err := e.c.DB.GetServerByName(ctx, "web-01")
 	if err != nil || srv.CertFingerprint == "" {
 		t.Fatal(srv, err)
+	}
+	// a token without a name must not take over an enrolled server
+	free, _, _ := e.c.CreateEnrollToken(ctx, "", "admin")
+	if err := agentLink(t, e.addr, free).Enroll(ctx); err == nil || !strings.Contains(err.Error(), "already enrolled") {
+		t.Fatalf("name takeover: %v", err)
+	}
+	if again, err := e.c.DB.GetServerByName(ctx, "web-01"); err != nil || again.CertFingerprint != srv.CertFingerprint {
+		t.Fatal("certificate replaced", err)
+	}
+	bound, _, _ := e.c.CreateEnrollToken(ctx, "web-01", "admin")
+	if err := agentLink(t, e.addr, bound).Enroll(ctx); err != nil {
+		t.Fatalf("a token for this name must replace it: %v", err)
 	}
 	if err := agentLink(t, e.addr, tok).Enroll(ctx); err == nil || !strings.Contains(err.Error(), "already used") {
 		t.Fatalf("token reuse: %v", err)
@@ -564,6 +586,26 @@ func TestRoutingAndFleetAPI(t *testing.T) {
 	if pp, _ := e.c.DB.GetPerson(ctx, "budi"); len(pp.Keys) != 0 {
 		t.Fatal("revoked key still assigned to person")
 	}
+	// deleting a person removes their keys from every server, unless someone else owns the same key
+	for _, n := range []string{"budi", "sari"} {
+		if n == "sari" {
+			if c := call("POST", "/fleet/people", `{"name":"sari"}`, nil); c != 200 {
+				t.Fatal(c)
+			}
+		}
+		if c := call("POST", "/fleet/people/"+n+"/keys", `{"public_key":"`+key+`"}`, nil); c != 200 {
+			t.Fatal(c)
+		}
+	}
+	if c := call("DELETE", "/fleet/people/budi", "", &push); c != 200 || len(push.Ops) != 0 {
+		t.Fatal("shared key removed", c, push)
+	}
+	if c := call("DELETE", "/fleet/people/sari/keys/SHA256:none", "", nil); c != 404 {
+		t.Fatal(c)
+	}
+	if c := call("DELETE", "/fleet/people/sari", "", &push); c != 200 || len(push.Ops) != 2 || push.Ops[0].Kind != "remove_key" {
+		t.Fatal(c, push)
+	}
 	var ov []overviewRow
 	if c := call("GET", "/fleet/overview", "", &ov); c != 200 || len(ov) != 2 {
 		t.Fatal(c, ov)
@@ -584,4 +626,23 @@ func TestRoutingAndFleetAPI(t *testing.T) {
 func marshalKey(k *ecdsa.PrivateKey) ([]byte, error) {
 	b, err := x509.MarshalECPrivateKey(k)
 	return pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: b}), err
+}
+
+func TestCentralAlertRetried(t *testing.T) {
+	e := setup(t)
+	e.n.mu.Lock()
+	e.n.fails = 1
+	e.n.mu.Unlock()
+	e.c.route(t.Context(), "s1", db.AlertEvent{ID: "e1", RuleID: "agent_offline", Severity: "critical", State: "firing"})
+	eventually(t, "first attempt", func() bool { e.n.mu.Lock(); defer e.n.mu.Unlock(); return e.n.fails == 0 })
+	if len(e.n.states()) != 0 {
+		t.Fatal("delivered too early")
+	}
+	for range 100 { // backoff 2 s, queue tick 5 s
+		if len(e.n.states()) == 1 {
+			return
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	t.Fatal("not retried")
 }

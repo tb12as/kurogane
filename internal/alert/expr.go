@@ -119,6 +119,17 @@ func (b *bin) eval(ss []collector.Sample) map[string]inst {
 	return out
 }
 
+// metrics appends the metric names n reads to out.
+func metrics(n node, out []string) []string {
+	switch x := n.(type) {
+	case *cmp:
+		return append(out, x.metric)
+	case *bin:
+		return metrics(x.r, metrics(x.l, out))
+	}
+	return out
+}
+
 type parser struct {
 	s string
 	i int

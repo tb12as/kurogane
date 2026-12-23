@@ -96,8 +96,8 @@ func (s *Server) metricsHistory(r *http.Request) (any, error) {
 	}
 	var step time.Duration
 	if v := q.Get("step"); v != "" {
-		if step, err = time.ParseDuration(v); err != nil || step <= 0 {
-			return nil, Errf(http.StatusBadRequest, "invalid step %q: use a Go duration like 30s, 1m or 1h", v)
+		if step, err = time.ParseDuration(v); err != nil || step < time.Second {
+			return nil, Errf(http.StatusBadRequest, "invalid step %q: use a duration of at least 1s, like 30s, 1m or 1h", v)
 		}
 	}
 	var names []string

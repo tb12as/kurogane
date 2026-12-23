@@ -65,6 +65,8 @@ func (s *Service) Fix(ctx context.Context, checkID string, dryRun bool) (FixResu
 	if dryRun {
 		return res, nil
 	}
+	// finish and record the fix even when the client disconnects halfway
+	ctx = context.WithoutCancel(ctx)
 
 	f := db.Fix{ID: db.NewID(), ServerID: s.d.ServerID, CheckID: checkID, Diff: d.Text,
 		AppliedBy: audit.From(ctx).Actor, AppliedAt: time.Now(), Status: "applied"}

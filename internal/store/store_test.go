@@ -132,3 +132,21 @@ func TestClearCompact(t *testing.T) {
 		t.Fatalf("clear all left history: %+v", st)
 	}
 }
+
+func TestQueryTinyStepKeepsStoreUsable(t *testing.T) {
+	s, err := Open(filepath.Join(t.TempDir(), "a.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	if err := s.Append(now.Add(-time.Minute), []collector.Sample{{Metric: "cpu.total_pct", Value: 1}}); err != nil {
+		t.Fatal(err)
+	}
+	res, err := s.Query(Query{From: now.Add(-time.Hour), To: now, Step: time.Microsecond}, 24*time.Hour)
+	if err != nil || len(res) != 1 {
+		t.Fatal(res, err)
+	}
+	if err := s.Close(); err != nil { // needs the write lock
+		t.Fatal(err)
+	}
+}

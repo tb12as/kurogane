@@ -1577,7 +1577,7 @@ export interface paths {
         get?: never;
         put?: never;
         post?: never;
-        /** Delete a person (admin); keys already on servers stay until revoked */
+        /** Delete a person and queue the removal of their keys on every server, except keys another person also owns (admin) */
         delete: {
             parameters: {
                 query?: never;
@@ -1595,7 +1595,11 @@ export interface paths {
                     headers: {
                         [name: string]: unknown;
                     };
-                    content?: never;
+                    content: {
+                        "application/json": {
+                            ops?: components["schemas"]["FleetOp"][];
+                        };
+                    };
                 };
             };
         };
@@ -1703,7 +1707,7 @@ export interface paths {
         get?: never;
         put?: never;
         post?: never;
-        /** Unassign a key from a person (admin); use /fleet/keys/revoke to remove it from servers */
+        /** Unassign a key from a person and queue its removal on every server unless another person also owns it (admin) */
         delete: {
             parameters: {
                 query?: never;
@@ -1722,7 +1726,11 @@ export interface paths {
                     headers: {
                         [name: string]: unknown;
                     };
-                    content?: never;
+                    content: {
+                        "application/json": {
+                            ops?: components["schemas"]["FleetOp"][];
+                        };
+                    };
                 };
             };
         };
@@ -2482,7 +2490,7 @@ export interface paths {
                     from?: string;
                     /** @description same formats as from; default now */
                     to?: string;
-                    /** @description Go duration bucket (10s, 1m); default ~360 points. Steps >= 1m or windows past raw retention read 1-minute rollups */
+                    /** @description Go duration bucket (10s, 1m); minimum 1s, default ~360 points. Steps >= 1m or windows past raw retention read 1-minute rollups */
                     step?: string;
                 };
                 header?: never;

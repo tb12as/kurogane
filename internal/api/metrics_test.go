@@ -84,7 +84,7 @@ func TestMetricsHandlers(t *testing.T) {
 	if len(h.Series) != 2 || h.Series[0].Metric != "cpu.total_pct" || len(h.Series[0].Points) != 3 || h.Step != "10s" {
 		t.Errorf("history = %+v", h)
 	}
-	for _, q := range []string{"from=bad", "step=-1s", "from=1h&to=2h"} {
+	for _, q := range []string{"from=bad", "step=-1s", "step=1us", "from=1h&to=2h"} {
 		r := httptest.NewRequest("GET", "/api/v1/metrics/history?"+q, nil)
 		if _, err := s.metricsHistory(r); err == nil || err.(*HTTPError).Code != 400 {
 			t.Errorf("%s: want 400, got %v", q, err)

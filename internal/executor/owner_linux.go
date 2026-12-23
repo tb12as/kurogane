@@ -5,8 +5,8 @@ import (
 	"syscall"
 )
 
-func copyOwner(st os.FileInfo, path string) {
+func copyOwner(st os.FileInfo, f *os.File) {
 	if s, ok := st.Sys().(*syscall.Stat_t); ok {
-		_ = os.Chown(path, int(s.Uid), int(s.Gid))
+		_ = f.Chown(int(s.Uid), int(s.Gid))
 	}
 }

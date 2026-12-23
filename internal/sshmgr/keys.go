@@ -152,7 +152,8 @@ func keyType(pub ssh.PublicKey) string {
 	return t
 }
 
-// Keys discovers every authorized key for every local user, including root (SSH-1).
+// Keys discovers every authorized key for every local user, including root (SSH-1). A file that cannot be read does
+// not hide the others: the keys found are returned together with the joined errors.
 func (m *Manager) Keys(ctx context.Context, onlyUser string) ([]Key, error) {
 	users, err := Users()
 	if err != nil {
@@ -173,6 +174,7 @@ func (m *Manager) Keys(ctx context.Context, onlyUser string) ([]Key, error) {
 		}
 	}
 	out := []Key{} // JSON [] rather than null when there are no keys
+	var errs []error
 	owners := map[string]map[string]bool{}
 	for _, u := range users {
 		if onlyUser != "" && u.Name != onlyUser {
@@ -184,7 +186,8 @@ func (m *Manager) Keys(ctx context.Context, onlyUser string) ([]Key, error) {
 				continue
 			}
 			if err != nil {
-				return nil, fmt.Errorf("read %s: %w", f, err)
+				errs = append(errs, fmt.Errorf("read %s: %w", f, err))
+				continue
 			}
 			for _, pk := range parseAuthorizedKeys(b) {
 				fp := ssh.FingerprintSHA256(pk.pub)
@@ -206,7 +209,7 @@ func (m *Manager) Keys(ctx context.Context, onlyUser string) ([]Key, error) {
 	for i := range out {
 		out[i].Flags = weakFlags(out[i], len(owners[out[i].Fingerprint]) > 1)
 	}
-	return out, nil
+	return out, errors.Join(errs...)
 }
 
 // weakFlags marks RSA < 3072, DSA, keys shared across users and keys with no owner label (§6.1).
@@ -227,12 +230,12 @@ func weakFlags(k Key, dup bool) []string {
 	return f
 }
 
-// SyncKeys records discovered keys in the inventory and drops rows for keys no longer on disk.
+// SyncKeys records discovered keys in the inventory and drops rows for keys no longer on disk. Nothing is dropped
+// when a file could not be read, so its keys keep their expiry.
 func (m *Manager) SyncKeys(ctx context.Context) error {
-	keys, err := m.Keys(ctx, "")
-	if err != nil {
-		return err
-	}
+	m.keysMu.Lock()
+	defer m.keysMu.Unlock()
+	keys, readErr := m.Keys(ctx, "")
 	seen := map[string]bool{}
 	for _, k := range keys {
 		seen[k.User+"|"+k.Fingerprint] = true
@@ -242,6 +245,9 @@ func (m *Manager) SyncKeys(ctx context.Context) error {
 		if err := m.d.DB.UpsertKey(ctx, k.SSHKey); err != nil {
 			return err
 		}
+	}
+	if readErr != nil {
+		return readErr
 	}
 	rows, err := m.d.DB.ListKeys(ctx, m.d.ServerID, "")
 	if err != nil {
@@ -292,6 +298,8 @@ func (m *Manager) AddKey(ctx context.Context, user, pubkey, label string, expire
 	}
 	settings, _ := m.Settings(ctx)
 	file := keyFiles(settings, u)[0]
+	m.keysMu.Lock()
+	defer m.keysMu.Unlock()
 	old, err := m.d.Ex.ReadFile(file)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return db.SSHKey{}, err
@@ -344,7 +352,9 @@ func (m *Manager) AddKey(ctx context.Context, user, pubkey, label string, expire
 
 // RemoveKey removes a key by SHA256 fingerprint from user ("" = every user); returns count removed.
 func (m *Manager) RemoveKey(ctx context.Context, fingerprint, user string) (int, error) {
+	m.keysMu.Lock()
 	n, err := m.removeKey(ctx, fingerprint, user)
+	m.keysMu.Unlock()
 	if err == nil && n == 0 {
 		return 0, fmt.Errorf("key %s not found in any authorized_keys file: list keys with `kurogane ssh keys list`",
 			fingerprint)
@@ -352,6 +362,8 @@ func (m *Manager) RemoveKey(ctx context.Context, fingerprint, user string) (int,
 	return n, err
 }
 
+// removeKey goes on past files it cannot change, so one user cannot keep a key alive for the others; caller holds
+// keysMu.
 func (m *Manager) removeKey(ctx context.Context, fingerprint, user string) (int, error) {
 	users, err := Users()
 	if err != nil {
@@ -362,18 +374,20 @@ func (m *Manager) removeKey(ctx context.Context, fingerprint, user string) (int,
 		return 0, err
 	}
 	n := 0
+	var errs []error
 	for _, u := range users {
 		if user != "" && u.Name != user {
 			continue
 		}
-		before := n
+		before, failed := n, len(errs)
 		for _, f := range keyFiles(settings, u) {
 			b, err := m.d.Ex.ReadFile(f)
 			if errors.Is(err, os.ErrNotExist) {
 				continue
 			}
 			if err != nil {
-				return n, fmt.Errorf("read %s: %w", f, err)
+				errs = append(errs, fmt.Errorf("read %s: %w", f, err))
+				continue
 			}
 			nb, removed := dropKey(b, fingerprint)
 			if removed == 0 {
@@ -381,19 +395,20 @@ func (m *Manager) removeKey(ctx context.Context, fingerprint, user string) (int,
 			}
 			m.backupFile(f, b)
 			if err := m.writeKeys(u, f, nb); err != nil {
-				return n, fmt.Errorf("write %s: %w", f, err)
+				errs = append(errs, fmt.Errorf("write %s: %w", f, err))
+				continue
 			}
 			n += removed
 			m.d.Audit.Record(ctx, "ssh.key.remove", u.Name+" "+fingerprint, string(b), nil)
 		}
-		// one inventory row covers every authorized_keys file for this user
-		if n > before || user != "" {
+		// one inventory row covers every authorized_keys file for this user: keep it until all are clean
+		if len(errs) == failed && (n > before || user != "") {
 			if err := m.d.DB.DeleteKey(ctx, m.d.ServerID, u.Name, fingerprint); err != nil {
-				return n, err
+				errs = append(errs, err)
 			}
 		}
 	}
-	return n, nil
+	return n, errors.Join(errs...)
 }
 
 // dropKey removes every line holding the fingerprint and keeps everything else verbatim.
@@ -415,6 +430,8 @@ func dropKey(b []byte, fp string) ([]byte, int) {
 
 // UpdateKey changes inventory metadata (label, expiry, owner).
 func (m *Manager) UpdateKey(ctx context.Context, fp, user string, label, owner *string, expires *time.Time) ([]db.SSHKey, error) {
+	m.keysMu.Lock()
+	defer m.keysMu.Unlock()
 	rows, err := m.d.DB.FindKeys(ctx, fp)
 	if err != nil {
 		return nil, err
@@ -448,6 +465,8 @@ func (m *Manager) UpdateKey(ctx context.Context, fp, user string, label, owner *
 
 // expire removes keys whose expiry passed (§6.1 "an expiry date removes the key automatically").
 func (m *Manager) expire(ctx context.Context) {
+	m.keysMu.Lock()
+	defer m.keysMu.Unlock()
 	rows, err := m.d.DB.ListKeys(ctx, m.d.ServerID, "")
 	if err != nil {
 		return

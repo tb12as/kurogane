@@ -5,8 +5,10 @@ package executor
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"os/exec"
@@ -14,6 +16,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/tb12as/kurogane/internal/hostfs"
@@ -36,6 +39,9 @@ type Executor interface {
 
 // ErrDenied is returned for operations outside the allowlist.
 var ErrDenied = errors.New("executor: operation not allowlisted")
+
+// maxRead caps one privileged read: users own some of these files and could make them arbitrarily large.
+const maxRead = 16 << 20
 
 // writable path prefixes (host paths).
 var writePrefixes = []string{
@@ -82,7 +88,7 @@ var safeArg = regexp.MustCompile(`^[A-Za-z0-9_@%+=:,./\-\*\[\]\{\}~ <>!#"';()|&$
 // commands maps an allowlisted command to permitted first arguments (nil = any safe args).
 var commands = map[string][]string{
 	"sshd":               {"-t", "-T"},
-	"systemctl":          {"reload", "restart", "is-active", "is-enabled", "enable", "disable", "stop", "start", "show", "list-units", "list-unit-files", "mask", "daemon-reload", "status", "is-failed"},
+	"systemctl":          {"reload", "restart", "is-active", "is-enabled", "enable", "disable", "stop", "start", "show", "list-units", "list-unit-files", "mask", "daemon-reload", "status", "is-failed", "reset-failed"},
 	"sysctl":             {"-w", "-n", "--system", "-a", "-p"},
 	"apt-get":            {"install", "update", "-y", "-s", "-qq"},
 	"apt":                {"list"},
@@ -114,7 +120,7 @@ var commands = map[string][]string{
 	"uname":              {"-r", "-a"},
 	"chown":              {"-h"},
 	"stat":               {"-c"},
-	"systemd-run":        {UninstallArgs[0]},
+	"systemd-run":        {UninstallArgs[0], PkgArgs[0]},
 	"nginx":              {"-t"},
 	"apachectl":          {"configtest"},
 }
@@ -137,6 +143,20 @@ func uninstallCmd(args []string) bool {
 	return len(args) == n+3 || args[n+3] == "--purge"
 }
 
+// PkgUnit is the transient unit package installs run in, outside the CPU, memory and time limits of the agent.
+const PkgUnit = "kurogane-pkg.service"
+
+// PkgArgs precede an allowlisted apt-get or dnf command in systemd-run.
+var PkgArgs = []string{"--unit=" + PkgUnit, "--quiet", "--setenv=DEBIAN_FRONTEND=noninteractive", "--setenv=LC_ALL=C"}
+
+func pkgCmd(args []string) bool {
+	n := len(PkgArgs)
+	if len(args) < n+2 || !slices.Equal(args[:n], PkgArgs) || (args[n] != "apt-get" && args[n] != "dnf") {
+		return false
+	}
+	return Allowed(args[n], args[n+1:]) == nil
+}
+
 // Allowed validates a command and its args against the allowlist.
 func Allowed(cmd string, args []string) error {
 	first, ok := commands[cmd]
@@ -153,7 +173,7 @@ func Allowed(cmd string, args []string) error {
 		!writable(args[2]) || !strings.Contains(args[2], "/.ssh")) {
 		return fmt.Errorf("%w: chown %s", ErrDenied, strings.Join(args, " "))
 	}
-	if cmd == "systemd-run" && !uninstallCmd(args) {
+	if cmd == "systemd-run" && !uninstallCmd(args) && !pkgCmd(args) {
 		return fmt.Errorf("%w: systemd-run %s", ErrDenied, strings.Join(args, " "))
 	}
 	if first == nil || len(args) == 0 {
@@ -192,10 +212,72 @@ func noSymlink(p string) error {
 	return nil
 }
 
+// homeDir opens the home directory holding p and returns p relative to it. Operations through the handle cannot
+// leave that home, even when its owner swaps a directory for a symlink after noSymlink has passed.
+func homeDir(p string) (*os.Root, string, error) {
+	p = filepath.Clean(p)
+	home, rel, _ := strings.Cut(strings.TrimPrefix(p, "/home/"), "/")
+	if home = "/home/" + home; strings.HasPrefix(p, "/root/") {
+		home, rel = "/root", strings.TrimPrefix(p, "/root/")
+	}
+	if rel == "" {
+		rel = "."
+	}
+	r, err := os.OpenRoot(hostfs.P(home))
+	return r, rel, err
+}
+
+// parentDir opens the directory holding p.
+func parentDir(p string) (*os.Root, error) {
+	if !userControlled(p) {
+		return os.OpenRoot(filepath.Dir(hostfs.P(p)))
+	}
+	h, rel, err := homeDir(p)
+	if err != nil {
+		return nil, err
+	}
+	defer h.Close()
+	return h.OpenRoot(filepath.Dir(rel))
+}
+
+func mkdirAll(p string, mode os.FileMode) error {
+	if !userControlled(p) {
+		return os.MkdirAll(hostfs.P(p), mode)
+	}
+	h, rel, err := homeDir(p)
+	if errors.Is(err, os.ErrNotExist) {
+		return os.MkdirAll(hostfs.P(p), mode) // no home yet, so nobody controls it
+	}
+	if err != nil {
+		return err
+	}
+	defer h.Close()
+	return h.MkdirAll(rel, mode)
+}
+
 // Local executes in-process; requires root for most writes.
 type Local struct{}
 
-func (Local) ReadFile(p string) ([]byte, error) { return os.ReadFile(hostfs.P(p)) }
+// ReadFile reads a regular file. O_NONBLOCK keeps a FIFO planted in a user home from blocking the root process.
+func (Local) ReadFile(p string) ([]byte, error) {
+	f, err := os.OpenFile(hostfs.P(p), os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !st.Mode().IsRegular() {
+		return nil, fmt.Errorf("%s is not a regular file", p)
+	}
+	b, err := io.ReadAll(io.LimitReader(f, maxRead+1))
+	if err == nil && len(b) > maxRead {
+		return nil, fmt.Errorf("%s is larger than %d MB", p, maxRead>>20)
+	}
+	return b, err
+}
 
 func (Local) WriteFile(p string, data []byte, mode os.FileMode) error {
 	if !writable(p) {
@@ -204,24 +286,35 @@ func (Local) WriteFile(p string, data []byte, mode os.FileMode) error {
 	if err := noSymlink(p); err != nil {
 		return err
 	}
-	real := hostfs.P(p)
-	if err := os.MkdirAll(filepath.Dir(real), 0o755); err != nil { // #nosec G301 -- system config dirs (e.g. /etc/ssh/sshd_config.d) are 0755
+	if err := mkdirAll(filepath.Dir(p), 0o755); err != nil { // system config dirs (e.g. /etc/ssh/sshd_config.d) are 0755
 		return err
 	}
-	// atomic replace so a crash never leaves a half-written config
-	tmp := real + ".krgn-tmp"
-	if err := os.WriteFile(tmp, data, mode); err != nil {
+	dir, err := parentDir(p)
+	if err != nil {
 		return err
 	}
-	if err := os.Chmod(tmp, mode); err != nil {
-		os.Remove(tmp)
+	defer dir.Close()
+	// atomic replace so a crash never leaves a half-written config; O_EXCL and the random name defeat planted links
+	name := filepath.Base(p)
+	tmp := ".krgn-tmp-" + rand.Text()
+	f, err := dir.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
 		return err
 	}
-	if st, err := os.Stat(real); err == nil {
-		copyOwner(st, tmp)
+	_, err = f.Write(data)
+	if st, e := dir.Lstat(name); e == nil {
+		copyOwner(st, f)
+	}
+	err = errors.Join(err, f.Chmod(mode), f.Close())
+	if err == nil {
+		err = dir.Rename(tmp, name)
+	}
+	if err != nil {
+		_ = dir.Remove(tmp)
+		return err
 	}
 	slog.Info("executor write", "path", p, "bytes", len(data))
-	return os.Rename(tmp, real)
+	return nil
 }
 
 func (Local) Chmod(p string, mode os.FileMode) error {
@@ -232,6 +325,14 @@ func (Local) Chmod(p string, mode os.FileMode) error {
 		return err
 	}
 	slog.Info("executor chmod", "path", p, "mode", fmt.Sprintf("%o", mode))
+	if userControlled(p) {
+		h, rel, err := homeDir(p)
+		if err != nil {
+			return err
+		}
+		defer h.Close()
+		return h.Chmod(rel, mode)
+	}
 	return os.Chmod(hostfs.P(p), mode)
 }
 
@@ -253,7 +354,11 @@ func (Local) Remove(p string) error {
 		return err
 	}
 	slog.Info("executor remove", "path", p)
-	err := os.Remove(hostfs.P(p))
+	dir, err := parentDir(p)
+	if err == nil {
+		defer dir.Close()
+		err = dir.Remove(filepath.Base(p))
+	}
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
 	}
@@ -267,6 +372,14 @@ func (Local) Chown(p string, uid, gid int) error {
 	if err := noSymlink(p); err != nil {
 		return err
 	}
+	if userControlled(p) {
+		h, rel, err := homeDir(p)
+		if err != nil {
+			return err
+		}
+		defer h.Close()
+		return h.Lchown(rel, uid, gid)
+	}
 	return os.Lchown(hostfs.P(p), uid, gid)
 }
 
@@ -277,7 +390,7 @@ func (Local) MkdirAll(p string, mode os.FileMode) error {
 	if err := noSymlink(p); err != nil {
 		return err
 	}
-	return os.MkdirAll(hostfs.P(p), mode)
+	return mkdirAll(p, mode)
 }
 
 func (Local) Run(ctx context.Context, cmd string, args ...string) ([]byte, error) {

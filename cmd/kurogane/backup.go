@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"path/filepath"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -21,9 +22,10 @@ func init() {
 	var central bool
 	bk := &cobra.Command{
 		Use:   "backup",
-		Short: "Back up SQLite (VACUUM INTO), the agent store and, on the central server, a VictoriaMetrics snapshot",
+		Short: "Back up SQLite (VACUUM INTO), the agent store and, on the central server, its CA and a VictoriaMetrics snapshot",
 		Long: "Runs inside the running agent/central server through the API; when none is running the files are " +
-			"backed up directly. Backups land in server.backup.dest (mount an off-host target there).",
+			"backed up directly. Backups land in server.backup.dest (mount an off-host target there). The secret key is " +
+			"not included: store a copy elsewhere, or encrypted settings are unreadable after a restore.",
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			cfg, err := loadConfig()
 			if err != nil {
@@ -41,7 +43,7 @@ func init() {
 				var ne *net.OpError
 				if err == nil || !errors.As(err, &ne) {
 					if err == nil {
-						fmt.Println("backup written to", out.Path)
+						backupDone(cfg, out.Path)
 					}
 					return err
 				}
@@ -51,7 +53,7 @@ func init() {
 			if err != nil {
 				return err
 			}
-			fmt.Println("backup written to", p)
+			backupDone(cfg, p)
 			return nil
 		},
 	}
@@ -82,12 +84,15 @@ func init() {
 					"re-run with --yes", cfg.MetaDB(), cfg.AgentDB(), cfg.Server.VM.DataDir)
 			}
 			done, err := backup.Restore(args[0], backup.RestoreOpts{MetaDB: cfg.MetaDB(), AgentDB: cfg.AgentDB(),
-				VMDir: cfg.Server.VM.DataDir})
+				VMDir: cfg.Server.VM.DataDir, CADir: filepath.Join(cfg.DataDir, "ca")})
 			for _, d := range done {
 				fmt.Println("restored", d)
 			}
 			if err != nil {
 				return err
+			}
+			if _, err := os.Stat(cfg.SecretKey); err != nil {
+				fmt.Printf("put your copy of the secret key at %s before starting: backups do not contain it\n", cfg.SecretKey)
 			}
 			fmt.Println("done: start the services again; data files must be owned by the kurogane user")
 			return nil
@@ -95,6 +100,11 @@ func init() {
 	}
 	rs.Flags().BoolVar(&yes, "yes", false, "confirm replacing the current data")
 	rootCmd.AddCommand(bk, rs)
+}
+
+func backupDone(cfg *config.Config, path string) {
+	fmt.Println("backup written to", path)
+	fmt.Fprintf(os.Stderr, "note: %s is not in the backup; keep a copy elsewhere\n", cfg.SecretKey)
 }
 
 func offlineBackup(cfg *config.Config, dest string, central bool) (string, error) {

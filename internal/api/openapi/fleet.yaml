@@ -73,9 +73,9 @@ paths:
         "409": {description: name taken, content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
   /fleet/people/{id}:
     delete:
-      summary: Delete a person (admin); keys already on servers stay until revoked
+      summary: Delete a person and queue the removal of their keys on every server, except keys another person also owns (admin)
       parameters: [{name: id, in: path, required: true, schema: {type: string}, description: id or name}]
-      responses: {"200": {description: deleted}}
+      responses: {"200": {description: deleted, content: {application/json: {schema: {type: object, properties: {ops: {type: array, items: {$ref: "#/components/schemas/FleetOp"}}}}}}}}
   /fleet/people/{id}/keys:
     post:
       summary: Assign a public key to a person (admin)
@@ -86,11 +86,11 @@ paths:
       responses: {"200": {description: added, content: {application/json: {schema: {$ref: "#/components/schemas/PersonKey"}}}}}
   /fleet/people/{id}/keys/{fp}:
     delete:
-      summary: Unassign a key from a person (admin); use /fleet/keys/revoke to remove it from servers
+      summary: Unassign a key from a person and queue its removal on every server unless another person also owns it (admin)
       parameters:
         - {name: id, in: path, required: true, schema: {type: string}}
         - {name: fp, in: path, required: true, schema: {type: string}, description: "SHA256:... (may contain '/')"}
-      responses: {"200": {description: removed}}
+      responses: {"200": {description: removed, content: {application/json: {schema: {type: object, properties: {ops: {type: array, items: {$ref: "#/components/schemas/FleetOp"}}}}}}}}
   /fleet/people/{id}/groups:
     post:
       summary: Add a person to or remove them from a group (admin)

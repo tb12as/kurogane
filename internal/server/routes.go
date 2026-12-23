@@ -8,6 +8,7 @@ import (
 	"math"
 	"net/http"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -55,8 +56,12 @@ func (c *Central) routes(s *api.Server) {
 		if err != nil {
 			return nil, err
 		}
+		ops, err := c.dropKeys(r.Context(), p, p.Keys)
+		if err != nil {
+			return nil, err
+		}
 		c.audit(r.Context(), "central", "fleet.person.delete", p.Name, nil)
-		return nil, c.DB.DeletePerson(r.Context(), p.ID)
+		return map[string]any{"ops": ops}, c.DB.DeletePerson(r.Context(), p.ID)
 	})
 	s.Route("POST /fleet/people/{id}/keys", auth.ScopeAdmin, c.addPersonKey)
 	s.Route("DELETE /fleet/people/{id}/keys/{fp...}", auth.ScopeAdmin, func(r *http.Request) (any, error) {
@@ -64,8 +69,17 @@ func (c *Central) routes(s *api.Server) {
 		if err != nil {
 			return nil, err
 		}
-		c.audit(r.Context(), "central", "fleet.person.key.remove", p.Name, map[string]string{"fp": r.PathValue("fp")})
-		return nil, c.DB.RemovePersonKey(r.Context(), p.ID, r.PathValue("fp"))
+		fp := r.PathValue("fp")
+		i := slices.IndexFunc(p.Keys, func(k db.PersonKey) bool { return k.Fingerprint == fp })
+		if i < 0 {
+			return nil, api.Errf(http.StatusNotFound, "%s has no key %s", p.Name, fp)
+		}
+		ops, err := c.dropKeys(r.Context(), p, p.Keys[i:i+1])
+		if err != nil {
+			return nil, err
+		}
+		c.audit(r.Context(), "central", "fleet.person.key.remove", p.Name, map[string]string{"fp": fp})
+		return map[string]any{"ops": ops}, c.DB.RemovePersonKey(r.Context(), p.ID, fp)
 	})
 	s.Route("POST /fleet/people/{id}/groups", auth.ScopeAdmin, func(r *http.Request) (any, error) {
 		var q struct {
@@ -500,17 +514,54 @@ func (c *Central) revokeKey(r *http.Request) (any, error) {
 			}
 		}
 	}
-	srvs, err := c.targets(r.Context(), "")
+	ops, err := c.removeEverywhere(r.Context(), q.Fingerprint)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"ops": ops, "servers": len(ops)}, nil
+}
+
+// removeEverywhere queues the removal of a key on every server.
+func (c *Central) removeEverywhere(ctx context.Context, fp string) ([]db.FleetOp, error) {
+	srvs, err := c.targets(ctx, "")
 	if err != nil {
 		return nil, err
 	}
 	var ops []db.FleetOp
 	for _, sv := range srvs {
-		op, err := c.Enqueue(r.Context(), sv.ID, "remove_key", removeKeyOp{Fingerprint: q.Fingerprint})
+		op, err := c.Enqueue(ctx, sv.ID, "remove_key", removeKeyOp{Fingerprint: fp})
 		if err != nil {
-			return nil, err
+			return ops, err
 		}
 		ops = append(ops, op)
 	}
-	return map[string]any{"ops": ops, "servers": len(srvs)}, nil
+	return ops, nil
+}
+
+// dropKeys removes keys p is losing from every server, except keys another person also owns.
+func (c *Central) dropKeys(ctx context.Context, p db.Person, keys []db.PersonKey) ([]db.FleetOp, error) {
+	people, err := c.DB.ListPeople(ctx)
+	if err != nil {
+		return nil, err
+	}
+	shared := map[string]bool{}
+	for _, o := range people {
+		for _, k := range o.Keys {
+			if o.ID != p.ID {
+				shared[k.Fingerprint] = true
+			}
+		}
+	}
+	ops := []db.FleetOp{}
+	for _, k := range keys {
+		if shared[k.Fingerprint] {
+			continue
+		}
+		o, err := c.removeEverywhere(ctx, k.Fingerprint)
+		if err != nil {
+			return nil, err
+		}
+		ops = append(ops, o...)
+	}
+	return ops, nil
 }

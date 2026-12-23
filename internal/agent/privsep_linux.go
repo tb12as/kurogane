@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net"
@@ -13,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/tb12as/kurogane/internal/config"
 	"github.com/tb12as/kurogane/internal/executor"
@@ -74,6 +76,9 @@ func RunPrivsep(ctx context.Context, cfg *config.Config, cfgPath, version string
 	child := os.NewFile(uintptr(fds[1]), "executor-child")
 	exe, _ := os.Executable()
 	cmd := exec.CommandContext(ctx, exe, "agent", "worker", "--config", cfgPath)
+	// let the worker flush metrics and close its databases
+	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
+	cmd.WaitDelay = 15 * time.Second
 	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
 	cmd.ExtraFiles = []*os.File{child}
 	cmd.Env = append(os.Environ(), "KRGN_SECRET_KEY="+strings.TrimSpace(string(key)))
@@ -93,7 +98,11 @@ func RunPrivsep(ctx context.Context, cfg *config.Config, cfgPath, version string
 	// the parent only proxies executor calls: keep its heap minimal (PRD §11.2 RSS budget)
 	debug.SetGCPercent(10)
 	debug.FreeOSMemory()
-	return cmd.Wait()
+	err = cmd.Wait()
+	if errors.Is(err, context.Canceled) {
+		return nil // stopped on request
+	}
+	return err
 }
 
 // RunWorker is the unprivileged side; it talks to the root parent over fd 3.
