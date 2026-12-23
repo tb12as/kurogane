@@ -4,7 +4,7 @@ Kurogane (黒鉄, "black iron") is one static Go binary that monitors a Linux se
 alerts to Slack or Discord. Built for small teams running 1 to 50 servers. The command is `kurogane`;
 packages and the install script also add the short alias `krgn`, used in the examples below. Spec: `docs/PRD.md`.
 
-![Kurogane overview of one server in the dark theme: active alerts, hardening grade and live CPU, memory, disk, load, network and TCP figures](docs/screenshots/overview.png)
+![Kurogane overview of one server in the dark theme: active alerts, hardening grade and live CPU, memory, disk, load, network and TCP figures, with 7-day usage averages](docs/screenshots/overview.png)
 
 ## Install
 
